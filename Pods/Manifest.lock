@@ -1,0 +1,16 @@
+PODS:
+  - CometChatSDK (4.0.72)
+
+DEPENDENCIES:
+  - CometChatSDK (= 4.0.72)
+
+SPEC REPOS:
+  trunk:
+    - CometChatSDK
+
+SPEC CHECKSUMS:
+  CometChatSDK: 3214afcb5cb9377370e5c757fb76d68ab3b25086
+
+PODFILE CHECKSUM: 97f4c018520c0d3a68518503c6acbacb15fa0196
+
+COCOAPODS: 1.16.2
