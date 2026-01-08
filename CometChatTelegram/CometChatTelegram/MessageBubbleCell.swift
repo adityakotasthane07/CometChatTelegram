@@ -14,8 +14,9 @@ class MessageBubbleCell: UITableViewCell {
     private static let imageCache = NSCache<NSNumber, UIImage>()
 
     let bubbleView = UIView()
-    private let dustParticleView = UIView() // Container for dust particle animation
-    private var emitterLayer: CAEmitterLayer?
+    private let dustParticleView = UIView() // Container for dust particle animation (legacy, kept for compatibility)
+    private var emitterLayer: CAEmitterLayer? // Legacy emitter (kept for compatibility)
+    private var deleteAnimator: MessageDeleteAnimator? // Telegram-style delete animator
     private let messageLabel = UILabel()
     let mediaImageView = UIImageView() // Made internal for frame access
     private let fileContainerView = UIView()
@@ -1200,45 +1201,55 @@ class MessageBubbleCell: UITableViewCell {
     // MARK: - Dust Particle Animation (Telegram-style)
     
     func playDeleteAnimation(completion: @escaping () -> Void) {
-        // Ensure layout is complete before setting up animation
+        // Ensure layout is complete before animation
         layoutIfNeeded()
+        contentView.layoutIfNeeded()
         bubbleView.layoutIfNeeded()
-        dustParticleView.layoutIfNeeded()
+        mediaImageView.layoutIfNeeded()
         
-        // Hide content immediately so message appears gone
+        // Determine which view to animate based on message type
+        // For images, animate the image view; for others, animate the bubble
+        let sourceView: UIView
+        if !mediaImageView.isHidden && bubbleView.isHidden {
+            // Image message - animate the image view
+            sourceView = mediaImageView
+        } else {
+            // Text or file message - animate the bubble view
+            sourceView = bubbleView
+        }
+        
+        // Validate source view has valid bounds
+        guard sourceView.bounds.width > 0 && sourceView.bounds.height > 0 else {
+            print("⚠️ [MessageBubbleCell] Source view has invalid bounds: \(sourceView.bounds), completing immediately")
+            // Hide content and complete
+            messageLabel.alpha = 0
+            mediaImageView.alpha = 0
+            fileContainerView.alpha = 0
+            reactionsContainer.alpha = 0
+            replyCountButton.alpha = 0
+            threadReplyButton.alpha = 0
+            editedLabel.alpha = 0
+            completion()
+            return
+        }
+        
+        print("✅ [MessageBubbleCell] Starting delete animation for view: \(type(of: sourceView)), bounds: \(sourceView.bounds), isOutgoing: \(isOutgoing)")
+        
+        // Hide other content immediately (but keep sourceView visible for snapshot)
         messageLabel.alpha = 0
-        mediaImageView.alpha = 0
         fileContainerView.alpha = 0
         reactionsContainer.alpha = 0
         replyCountButton.alpha = 0
+        threadReplyButton.alpha = 0
+        editedLabel.alpha = 0
         
-        // Setup and play dust particle animation
-        setupDustParticles()
-        dustParticleView.isHidden = false
-        
-        // Update emitter position and size to match current bubble bounds
-        let bubbleBounds = bubbleView.bounds
-        emitterLayer?.emitterPosition = CGPoint(x: bubbleBounds.midX, y: bubbleBounds.midY)
-        emitterLayer?.emitterSize = bubbleBounds.size
-        
-        // Start emitting particles
-        emitterLayer?.birthRate = 1.0
-        
-        // Animate bubble fade out while particles emit (Telegram-style)
-        UIView.animate(withDuration: 0.5, delay: 0, options: .curveEaseOut, animations: {
-            self.bubbleView.alpha = 0
-            self.bubbleView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95) // Slight shrink
-        }) { _ in
-            // Stop emitter after a brief delay to let particles finish
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self = self else { return }
-                self.emitterLayer?.birthRate = 0
-                self.dustParticleView.isHidden = true
-                
-                // Don't restore alphas here - let prepareForReuse handle it
-                // This prevents the message from flashing back before deletion
-                completion()
-            }
+        // Create and use Telegram-style delete animator
+        // The animator will create snapshot BEFORE hiding, then hide the source view
+        deleteAnimator = MessageDeleteAnimator(isOutgoing: isOutgoing)
+        deleteAnimator?.animateDeletion(sourceView: sourceView) { [weak self] in
+            // Clean up animator reference
+            self?.deleteAnimator = nil
+            completion()
         }
     }
     
@@ -1342,10 +1353,14 @@ class MessageBubbleCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         
-        // Clean up dust particle animation
+        // Clean up dust particle animation (legacy)
         emitterLayer?.removeFromSuperlayer()
         emitterLayer = nil
         dustParticleView.isHidden = true
+        
+        // Clean up delete animator if any
+        deleteAnimator?.cancel()
+        deleteAnimator = nil
         
         // Restore all alphas and transforms (for cell reuse)
         bubbleView.alpha = 1
