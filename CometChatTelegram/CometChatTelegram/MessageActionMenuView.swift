@@ -9,7 +9,6 @@ import UIKit
 import CometChatSDK
 
 protocol MessageActionMenuDelegate: AnyObject {
-    func didSelectReplyInThread()
     func didSelectShare()
     func didSelectCopy()
     func didSelectEdit()
@@ -23,6 +22,7 @@ protocol MessageActionMenuDelegate: AnyObject {
 class MessageActionMenuView: UIView {
     
     weak var delegate: MessageActionMenuDelegate?
+    var onDismiss: (() -> Void)? // Callback when menu is dismissed
     private var isMyMessage: Bool = false
     private var currentMessage: BaseMessage?
     
@@ -48,9 +48,10 @@ class MessageActionMenuView: UIView {
     private func setupUI() {
         backgroundColor = .clear
         
-        // Background dimming overlay (Telegram style)
-        backgroundOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        // Background overlay - completely transparent, no dimming
         backgroundOverlay.translatesAutoresizingMaskIntoConstraints = false
+        backgroundOverlay.backgroundColor = .clear
+        
         addSubview(backgroundOverlay)
         
         NSLayoutConstraint.activate([
@@ -60,14 +61,36 @@ class MessageActionMenuView: UIView {
             backgroundOverlay.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
         
-        // Reactions picker - Telegram/Instagram style capsule
+        // Reactions picker - Enhanced glassmorphism capsule with glow
         reactionsContainer.translatesAutoresizingMaskIntoConstraints = true
-        reactionsContainer.backgroundColor = UIColor(white: 0.98, alpha: 0.95)
-        reactionsContainer.layer.cornerRadius = 24
+        
+        // Glassmorphism effect for reactions
+        let reactionsBlur = UIBlurEffect(style: .systemMaterial)
+        let reactionsBlurView = UIVisualEffectView(effect: reactionsBlur)
+        reactionsBlurView.translatesAutoresizingMaskIntoConstraints = false
+        reactionsBlurView.layer.cornerRadius = 28
+        reactionsBlurView.clipsToBounds = true
+        reactionsContainer.addSubview(reactionsBlurView)
+        
+        // Subtle gradient overlay - more opaque
+        let gradientLayer = CAGradientLayer()
+        gradientLayer.colors = [
+            UIColor.white.withAlphaComponent(0.95).cgColor,
+            UIColor.white.withAlphaComponent(0.9).cgColor
+        ]
+        gradientLayer.cornerRadius = 28
+        reactionsContainer.layer.insertSublayer(gradientLayer, at: 0)
+        
+        reactionsContainer.backgroundColor = UIColor.white.withAlphaComponent(0.95) // More opaque
+        reactionsContainer.layer.cornerRadius = 28
         reactionsContainer.layer.shadowColor = UIColor.black.cgColor
-        reactionsContainer.layer.shadowOffset = CGSize(width: 0, height: 2)
-        reactionsContainer.layer.shadowRadius = 10
+        reactionsContainer.layer.shadowOffset = CGSize(width: 0, height: 4)
+        reactionsContainer.layer.shadowRadius = 16
         reactionsContainer.layer.shadowOpacity = 0.2
+        
+        // Add subtle border
+        reactionsContainer.layer.borderWidth = 1
+        reactionsContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.5).cgColor
         
         let reactionsStack = UIStackView()
         reactionsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -76,7 +99,7 @@ class MessageActionMenuView: UIView {
         reactionsStack.alignment = .center
         reactionsStack.distribution = .fill
         reactionsStack.isLayoutMarginsRelativeArrangement = true
-        reactionsStack.layoutMargins = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        reactionsStack.layoutMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         reactionsContainer.addSubview(reactionsStack)
         
         // Add reaction buttons with proper sizing
@@ -93,18 +116,18 @@ class MessageActionMenuView: UIView {
             reactionButtons.append(button)
             
             NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 40),
-                button.heightAnchor.constraint(equalToConstant: 40)
+                button.widthAnchor.constraint(equalToConstant: 36),
+                button.heightAnchor.constraint(equalToConstant: 36)
             ])
         }
         
-        // Plus button for more reactions - clearly visible
+        // Plus button for more reactions - simpler design, same size as reaction buttons
         let plusButton = UIButton(type: .system)
         plusButton.setTitle("+", for: .normal)
-        plusButton.titleLabel?.font = .systemFont(ofSize: 24, weight: .bold)
+        plusButton.titleLabel?.font = .systemFont(ofSize: 20, weight: .semibold)
         plusButton.setTitleColor(.systemBlue, for: .normal)
-        plusButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.2)
-        plusButton.layer.cornerRadius = 20
+        plusButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
+        plusButton.layer.cornerRadius = 18
         plusButton.layer.borderWidth = 1.5
         plusButton.layer.borderColor = UIColor.systemBlue.cgColor
         plusButton.translatesAutoresizingMaskIntoConstraints = false
@@ -114,40 +137,76 @@ class MessageActionMenuView: UIView {
         reactionsStack.addArrangedSubview(plusButton)
         
         NSLayoutConstraint.activate([
+            reactionsBlurView.topAnchor.constraint(equalTo: reactionsContainer.topAnchor),
+            reactionsBlurView.leadingAnchor.constraint(equalTo: reactionsContainer.leadingAnchor),
+            reactionsBlurView.trailingAnchor.constraint(equalTo: reactionsContainer.trailingAnchor),
+            reactionsBlurView.bottomAnchor.constraint(equalTo: reactionsContainer.bottomAnchor),
             reactionsStack.topAnchor.constraint(equalTo: reactionsContainer.topAnchor),
             reactionsStack.leadingAnchor.constraint(equalTo: reactionsContainer.leadingAnchor),
             reactionsStack.trailingAnchor.constraint(equalTo: reactionsContainer.trailingAnchor),
             reactionsStack.bottomAnchor.constraint(equalTo: reactionsContainer.bottomAnchor),
             
-            plusButton.widthAnchor.constraint(equalToConstant: 40),
-            plusButton.heightAnchor.constraint(equalToConstant: 40)
+            // Same size as reaction buttons (36x36 to fit perfectly inside with padding)
+            plusButton.widthAnchor.constraint(equalToConstant: 36),
+            plusButton.heightAnchor.constraint(equalToConstant: 36)
         ])
         
-        // Menu container - Telegram style dropdown
+        // Update gradient frame when layout changes
+        DispatchQueue.main.async {
+            gradientLayer.frame = self.reactionsContainer.bounds
+        }
+        
+        // Menu container - Glassmorphism with enhanced styling
         menuContainer.translatesAutoresizingMaskIntoConstraints = true
-        // Use white background to ensure full opacity and proper coverage
-        menuContainer.backgroundColor = UIColor.white
-        menuContainer.alpha = 1.0 // Ensure full opacity
-        menuContainer.layer.cornerRadius = 14
+        
+        // Glassmorphism blur effect
+        let menuBlur = UIBlurEffect(style: .systemMaterial)
+        let menuBlurView = UIVisualEffectView(effect: menuBlur)
+        menuBlurView.translatesAutoresizingMaskIntoConstraints = false
+        menuBlurView.layer.cornerRadius = 20
+        menuBlurView.clipsToBounds = true
+        menuContainer.addSubview(menuBlurView)
+        
+        // Subtle gradient overlay for depth - more opaque
+        let menuGradient = CAGradientLayer()
+        menuGradient.colors = [
+            UIColor.white.withAlphaComponent(0.9).cgColor,
+            UIColor.white.withAlphaComponent(0.85).cgColor
+        ]
+        menuGradient.cornerRadius = 20
+        menuContainer.layer.insertSublayer(menuGradient, at: 0)
+        
+        menuContainer.backgroundColor = UIColor.white.withAlphaComponent(0.98) // More opaque
+        menuContainer.alpha = 1.0
+        menuContainer.layer.cornerRadius = 20
         menuContainer.layer.shadowColor = UIColor.black.cgColor
-        menuContainer.layer.shadowOffset = CGSize(width: 0, height: 4)
-        menuContainer.layer.shadowRadius = 16
-        menuContainer.layer.shadowOpacity = 0.3
-        menuContainer.isOpaque = true // Ensure the view is opaque
-        menuContainer.layer.masksToBounds = false // Allow shadow to show
+        menuContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
+        menuContainer.layer.shadowRadius = 24
+        menuContainer.layer.shadowOpacity = 0.25
+        menuContainer.isOpaque = false
+        menuContainer.layer.masksToBounds = false
+        
+        // Subtle border for definition
+        menuContainer.layer.borderWidth = 1
+        menuContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.8).cgColor
         
         menuStackView.translatesAutoresizingMaskIntoConstraints = false
         menuStackView.axis = .vertical
         menuStackView.spacing = 0
         menuStackView.distribution = .fill
         menuStackView.alignment = .fill
+        menuStackView.isLayoutMarginsRelativeArrangement = false
         menuContainer.addSubview(menuStackView)
         
         NSLayoutConstraint.activate([
-            menuStackView.topAnchor.constraint(equalTo: menuContainer.topAnchor),
+            menuBlurView.topAnchor.constraint(equalTo: menuContainer.topAnchor),
+            menuBlurView.leadingAnchor.constraint(equalTo: menuContainer.leadingAnchor),
+            menuBlurView.trailingAnchor.constraint(equalTo: menuContainer.trailingAnchor),
+            menuBlurView.bottomAnchor.constraint(equalTo: menuContainer.bottomAnchor),
+            menuStackView.topAnchor.constraint(equalTo: menuContainer.topAnchor, constant: 8),
             menuStackView.leadingAnchor.constraint(equalTo: menuContainer.leadingAnchor),
             menuStackView.trailingAnchor.constraint(equalTo: menuContainer.trailingAnchor),
-            menuStackView.bottomAnchor.constraint(equalTo: menuContainer.bottomAnchor)
+            menuStackView.bottomAnchor.constraint(equalTo: menuContainer.bottomAnchor, constant: -8)
         ])
         
         // Ensure container clips to bounds and is fully opaque
@@ -160,14 +219,20 @@ class MessageActionMenuView: UIView {
     }
     
     @objc private func reactionTouchDown(_ sender: UIButton) {
-        UIView.animate(withDuration: 0.1) {
-            sender.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+        // Enhanced touch feedback with haptics
+        let impactFeedback = UIImpactFeedbackGenerator(style: .light)
+        impactFeedback.impactOccurred()
+        
+        UIView.animate(withDuration: 0.15, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5, options: .curveEaseOut) {
+            sender.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+            sender.alpha = 0.7
         }
     }
     
     @objc private func reactionTouchUp(_ sender: UIButton) {
-        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.5, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.5, initialSpringVelocity: 0.8, options: .curveEaseOut) {
             sender.transform = .identity
+            sender.alpha = 1.0
         }
     }
     
@@ -196,6 +261,8 @@ class MessageActionMenuView: UIView {
         // Restore message to original position (Instagram behavior)
         UIView.animate(withDuration: 0.2, animations: {
             self.messageCell?.transform = self.originalCellTransform
+            // Unhighlight when restoring position
+            self.messageCell?.unhighlightMessage()
         }) { _ in
             completion()
             self.dismiss()
@@ -224,16 +291,9 @@ class MessageActionMenuView: UIView {
         }
     }
     
-    func configure(isMyMessage: Bool) {
+    func configure(isMyMessage: Bool, isMediaOrFile: Bool = false) {
         self.isMyMessage = isMyMessage
         menuStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        
-        // Reply in Thread
-        addMenuItem(title: "Reply in Thread", icon: "arrow.turn.down.right", isDestructive: false) { [weak self] in
-            self?.restoreMessagePosition {
-                self?.delegate?.didSelectReplyInThread()
-            }
-        }
         
         addSeparator()
         
@@ -244,21 +304,24 @@ class MessageActionMenuView: UIView {
             }
         }
         
-        addSeparator()
-        
-        // Copy
-        addMenuItem(title: "Copy", icon: "doc.on.doc", isDestructive: false) { [weak self] in
-            self?.restoreMessagePosition {
-                self?.delegate?.didSelectCopy()
+        // Only show Copy and Edit for text messages (not media/file)
+        if !isMediaOrFile {
+            addSeparator()
+            
+            // Copy
+            addMenuItem(title: "Copy", icon: "doc.on.doc", isDestructive: false) { [weak self] in
+                self?.restoreMessagePosition {
+                    self?.delegate?.didSelectCopy()
+                }
             }
-        }
-        
-        addSeparator()
-        
-        // Edit
-        addMenuItem(title: "Edit", icon: "pencil", isDestructive: false) { [weak self] in
-            self?.restoreMessagePosition {
-                self?.delegate?.didSelectEdit()
+            
+            addSeparator()
+            
+            // Edit
+            addMenuItem(title: "Edit", icon: "pencil", isDestructive: false) { [weak self] in
+                self?.restoreMessagePosition {
+                    self?.delegate?.didSelectEdit()
+                }
             }
         }
         
@@ -285,42 +348,68 @@ class MessageActionMenuView: UIView {
         let button = UIButton(type: .system)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.backgroundColor = .clear
-        button.isOpaque = false // Buttons can be transparent, container provides background
+        button.isOpaque = false
         button.contentHorizontalAlignment = .leading
         
-        // Title label
-        let titleLabel = UILabel()
-        titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: 17)
-        titleLabel.textColor = isDestructive ? .systemRed : .label
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        // Neutral color scheme - only red for destructive actions
+        let actionColor: UIColor
+        let iconColor: UIColor
+        if isDestructive {
+            actionColor = .systemRed
+            iconColor = .systemRed
+        } else {
+            // Use neutral gray for all non-destructive actions
+            actionColor = .label
+            iconColor = .systemGray
+        }
+        
+        // Icon container with subtle neutral background
+        let iconContainer = UIView()
+        iconContainer.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.backgroundColor = UIColor.systemGray6
+        iconContainer.layer.cornerRadius = 8
         
         // Icon
         let iconImageView = UIImageView(image: UIImage(systemName: icon))
-        iconImageView.tintColor = isDestructive ? .systemRed : .label
+        iconImageView.tintColor = iconColor
         iconImageView.contentMode = .scaleAspectFit
         iconImageView.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.addSubview(iconImageView)
         
+        // Title label with better typography
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 16, weight: .medium)
+        titleLabel.textColor = actionColor
+        titleLabel.textAlignment = .left
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        
+        button.addSubview(iconContainer)
         button.addSubview(titleLabel)
-        button.addSubview(iconImageView)
         
         // Ensure button clips content
         button.clipsToBounds = true
         
         NSLayoutConstraint.activate([
-            // Title label - properly constrained to not overflow
-            titleLabel.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 16),
+            // Icon container - left side with padding
+            iconContainer.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 12),
+            iconContainer.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            iconContainer.widthAnchor.constraint(equalToConstant: 36),
+            iconContainer.heightAnchor.constraint(equalToConstant: 36),
+            
+            // Icon inside container
+            iconImageView.centerXAnchor.constraint(equalTo: iconContainer.centerXAnchor),
+            iconImageView.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
+            iconImageView.widthAnchor.constraint(equalToConstant: 20),
+            iconImageView.heightAnchor.constraint(equalToConstant: 20),
+            
+            // Title label - left of icon container
+            titleLabel.leadingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 14),
             titleLabel.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: iconImageView.leadingAnchor, constant: -12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor, constant: -12),
             
-            // Icon - fixed position on right
-            iconImageView.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -16),
-            iconImageView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            iconImageView.widthAnchor.constraint(equalToConstant: 22),
-            iconImageView.heightAnchor.constraint(equalToConstant: 22),
-            
-            // Button height
-            button.heightAnchor.constraint(equalToConstant: 44)
+            // Button height - more spacious
+            button.heightAnchor.constraint(equalToConstant: 52)
         ])
         
         if #available(iOS 14.0, *) {
@@ -337,20 +426,37 @@ class MessageActionMenuView: UIView {
         // Add to stack view - stack view will handle width automatically
         menuStackView.addArrangedSubview(button)
         
-        // Ensure button fills stack view width
+        // Ensure button fills stack view width completely (no extra spacing)
         button.leadingAnchor.constraint(equalTo: menuStackView.leadingAnchor).isActive = true
         button.trailingAnchor.constraint(equalTo: menuStackView.trailingAnchor).isActive = true
     }
     
     @objc private func menuItemHighlight(_ sender: UIButton) {
-        UIView.animate(withDuration: 0.15) {
-            sender.backgroundColor = UIColor.systemGray6
+        // Enhanced highlight with scale and color animation
+        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: .curveEaseOut) {
+            sender.transform = CGAffineTransform(scaleX: 0.98, y: 0.98)
+            sender.backgroundColor = UIColor.systemGray6.withAlphaComponent(0.5)
+            
+            // Animate icon container
+            if let iconContainer = sender.subviews.first(where: { $0.subviews.count > 0 && $0.layer.cornerRadius == 8 }) {
+                iconContainer.transform = CGAffineTransform(scaleX: 1.1, y: 1.1)
+            }
         }
+        
+        // Haptic feedback
+        let impactFeedback = UIImpactFeedbackGenerator(style: .light)
+        impactFeedback.impactOccurred()
     }
     
     @objc private func menuItemUnhighlight(_ sender: UIButton) {
-        UIView.animate(withDuration: 0.15) {
+        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.5, options: .curveEaseOut) {
+            sender.transform = .identity
             sender.backgroundColor = .clear
+            
+            // Animate icon container back
+            if let iconContainer = sender.subviews.first(where: { $0.subviews.count > 0 && $0.layer.cornerRadius == 8 }) {
+                iconContainer.transform = .identity
+            }
         }
     }
     
@@ -362,10 +468,14 @@ class MessageActionMenuView: UIView {
     
     private func addSeparator() {
         let separator = UIView()
-        separator.backgroundColor = .separator
+        separator.backgroundColor = UIColor.separator.withAlphaComponent(0.3)
         separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        separator.heightAnchor.constraint(equalToConstant: 1).isActive = true
         menuStackView.addArrangedSubview(separator)
+        
+        // Ensure separator spans full width with padding
+        separator.leadingAnchor.constraint(equalTo: menuStackView.leadingAnchor, constant: 12).isActive = true
+        separator.trailingAnchor.constraint(equalTo: menuStackView.trailingAnchor, constant: -12).isActive = true
     }
     
     func show(in view: UIView, aboveMessageFrame messageFrame: CGRect, isOutgoing: Bool, messageCell: MessageBubbleCell, inputContainer: UIView? = nil, message: BaseMessage? = nil) {
@@ -391,19 +501,61 @@ class MessageActionMenuView: UIView {
             bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         
-        // Force layout
-        view.layoutIfNeeded()
-        self.layoutIfNeeded()
-        
-        // Calculate menu height
-        var menuHeight: CGFloat = 0
+        // Calculate menu height based on stack view content
+        // Count buttons and separators
+        var buttonCount = 0
+        var separatorCount = 0
         for subview in menuStackView.arrangedSubviews {
-            if let button = subview as? UIButton {
-                menuHeight += 44
+            if subview is UIButton {
+                buttonCount += 1
             } else {
-                menuHeight += 0.5
+                separatorCount += 1
             }
         }
+        
+        // Calculate height: buttons (52pt each) + separators (1pt each) + padding (16pt total)
+        var menuHeight = CGFloat(buttonCount) * 52.0 + CGFloat(separatorCount) * 1.0 + 16.0
+        
+        // Ensure minimum height to avoid constraint conflicts
+        menuHeight = max(menuHeight, 1)
+        
+        // Calculate menu width based on content
+        // Measure each menu item's content to find the widest one
+        var maxMenuItemWidth: CGFloat = 0
+        let iconContainerWidth: CGFloat = 36 // Icon container width
+        let iconLabelSpacing: CGFloat = 14 // Spacing between icon container and label
+        let leadingPadding: CGFloat = 12 // Leading padding
+        let trailingPadding: CGFloat = 12 // Trailing padding
+        
+        // Create a temporary label to measure text widths
+        let tempLabel = UILabel()
+        tempLabel.font = .systemFont(ofSize: 16, weight: .medium)
+        
+        for subview in menuStackView.arrangedSubviews {
+            if let button = subview as? UIButton {
+                // Find the title label in the button
+                var labelText: String = ""
+                for subview in button.subviews {
+                    if let label = subview as? UILabel {
+                        labelText = label.text ?? ""
+                        break
+                    }
+                }
+                
+                // Measure the text width
+                tempLabel.text = labelText
+                tempLabel.sizeToFit()
+                let textWidth = tempLabel.frame.width
+                
+                // Calculate total width: icon container + spacing + text + padding
+                let itemWidth = leadingPadding + iconContainerWidth + iconLabelSpacing + textWidth + trailingPadding
+                maxMenuItemWidth = max(maxMenuItemWidth, itemWidth)
+            }
+        }
+        
+        // Menu width = widest item width (already includes padding)
+        // Add a small buffer to ensure content fits comfortably
+        let menuWidth = maxMenuItemWidth + 4
         
         // Get actual input container bottom boundary
         var inputContainerBottom: CGFloat
@@ -420,9 +572,8 @@ class MessageActionMenuView: UIView {
         let screenBottom = inputContainerBottom - 8
         
         // Constants
-        let reactionsHeight: CGFloat = 56
+        let reactionsHeight: CGFloat = 48 // Reduced height to fit 36pt buttons with padding
         let reactionsWidth: CGFloat = 280
-        let menuWidth: CGFloat = 240
         let spacing: CGFloat = 8 // 8px spacing as requested
         
         // Calculate available space
@@ -458,8 +609,12 @@ class MessageActionMenuView: UIView {
             } else {
                 // Space above but not below:
                 // - Reactions: 8px above message
-                // - Menu: 8px above reactions
+                // - Menu: 8px above reactions (ensure no overlap)
                 menuY = reactionsY - menuHeight - spacing
+                // Ensure menu doesn't overlap with reactions
+                if menuY + menuHeight > reactionsY - spacing {
+                    menuY = reactionsY - menuHeight - spacing
+                }
                 menuY = max(screenTop + 8, menuY)
                 messageMoveUp = 0
             }
@@ -467,23 +622,38 @@ class MessageActionMenuView: UIView {
             // No space above: reactions go 8px below message
             reactionsY = messageFrame.maxY + spacing
             
-            // Menu goes 8px below reactions
+            // Menu goes 8px below reactions (ensure no overlap)
             menuY = reactionsY + reactionsHeight + spacing
             
             // Ensure menu doesn't go off screen at bottom
             menuY = min(menuY, screenBottom - menuHeight - 8)
             
-            // If menu was constrained, adjust reactions
+            // If menu was constrained, adjust reactions to prevent overlap
             if menuY < reactionsY + reactionsHeight + spacing {
                 reactionsY = menuY - reactionsHeight - spacing
+            }
+            
+            // Double-check: ensure menu never overlaps reactions
+            if menuY < reactionsY + reactionsHeight + spacing {
+                menuY = reactionsY + reactionsHeight + spacing
             }
             
             messageMoveUp = 0
         }
         
-        // Final checks: ensure both are visible
+        // Final checks: ensure both are visible and never overlap
         reactionsY = max(screenTop, reactionsY)
         menuY = max(screenTop + 8, min(menuY, screenBottom - menuHeight - 8))
+        
+        // Final overlap check: if menu is above reactions, ensure proper spacing
+        if menuY < reactionsY {
+            if menuY + menuHeight > reactionsY - spacing {
+                menuY = reactionsY - menuHeight - spacing
+            }
+        } else if menuY >= reactionsY && menuY < reactionsY + reactionsHeight {
+            // Menu is overlapping reactions - move it below
+            menuY = reactionsY + reactionsHeight + spacing
+        }
         
         // Horizontal menu positioning
         var menuX: CGFloat
@@ -502,37 +672,67 @@ class MessageActionMenuView: UIView {
         reactionsContainer.frame = reactionsFrame
         addSubview(reactionsContainer)
         
+        // Update gradient layer frame
+        DispatchQueue.main.async {
+            if let gradientLayer = self.reactionsContainer.layer.sublayers?.first(where: { $0 is CAGradientLayer }) as? CAGradientLayer {
+                gradientLayer.frame = self.reactionsContainer.bounds
+            }
+        }
+        
         let menuFrame = CGRect(x: menuX, y: menuY, width: menuWidth, height: menuHeight)
+        
+        // Remove from superview and clear all constraints before setting frame
         menuContainer.removeFromSuperview()
         menuContainer.removeConstraints(menuContainer.constraints)
+        
+        // Also remove stack view constraints since we're switching to frame-based layout
+        menuStackView.removeConstraints(menuStackView.constraints)
+        
+        // Disable auto layout and use frame-based layout for container
         menuContainer.translatesAutoresizingMaskIntoConstraints = true
+        
+        // Set the frame
         menuContainer.frame = menuFrame
+        
+        // Update gradient layer frame
+        DispatchQueue.main.async {
+            if let gradientLayer = self.menuContainer.layer.sublayers?.first as? CAGradientLayer {
+                gradientLayer.frame = self.menuContainer.bounds
+            }
+        }
+        
+        // Add back to view hierarchy
         addSubview(menuContainer)
         
-        // Animate
-        backgroundOverlay.alpha = 0
-        reactionsContainer.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        // Set stack view frame to fill container (frame-based layout)
+        menuStackView.translatesAutoresizingMaskIntoConstraints = true
+        // Stack view height = total height minus padding (8pt top + 8pt bottom)
+        let stackViewHeight = menuHeight - 16.0
+        menuStackView.frame = CGRect(x: 0, y: 8, width: menuContainer.bounds.width, height: max(stackViewHeight, 0))
+        
+        // Animate with enhanced spring physics
+        // Background overlay stays transparent (no animation needed)
+        reactionsContainer.transform = CGAffineTransform(scaleX: 0.6, y: 0.6).concatenating(CGAffineTransform(translationX: 0, y: 10))
         reactionsContainer.alpha = 0
-        menuContainer.transform = CGAffineTransform(translationX: 0, y: -15)
+        menuContainer.transform = CGAffineTransform(scaleX: 0.9, y: 0.9).concatenating(CGAffineTransform(translationX: 0, y: -20))
         menuContainer.alpha = 0
         
-        // Ensure menu container is fully opaque before animation
-        menuContainer.backgroundColor = UIColor.white
-        menuContainer.isOpaque = true
+        // Ensure menu container styling - more opaque
+        menuContainer.backgroundColor = UIColor.white.withAlphaComponent(0.98)
         
-        // Smooth animation with message movement if needed
-        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.8, options: .curveEaseOut) {
-            self.backgroundOverlay.alpha = 1
+        // Staggered animation for more dynamic feel
+        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.8, options: .curveEaseOut) {
             // Move message up if needed (only when menu is above reactions)
             if messageMoveUp > 0 {
                 messageCell.transform = CGAffineTransform(translationX: 0, y: -messageMoveUp)
             }
             self.reactionsContainer.transform = .identity
             self.reactionsContainer.alpha = 1
+        }
+        
+        UIView.animate(withDuration: 0.5, delay: 0.1, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.6, options: .curveEaseOut) {
             self.menuContainer.transform = .identity
-            self.menuContainer.alpha = 1.0 // Ensure full opacity
-            // Ensure background remains fully opaque
-            self.menuContainer.backgroundColor = UIColor.white
+            self.menuContainer.alpha = 1.0
         }
     }
     
@@ -544,17 +744,21 @@ class MessageActionMenuView: UIView {
     }
     
     @objc private func dismiss() {
-        // Instagram behavior: Restore message to original position when dismissing
-        UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.5, options: .curveEaseOut, animations: {
-            self.backgroundOverlay.alpha = 0
-            self.reactionsContainer.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        // Enhanced dismiss animation with spring physics
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.5, options: .curveEaseOut, animations: {
+            // Background overlay is transparent, no need to animate
+            self.reactionsContainer.transform = CGAffineTransform(scaleX: 0.6, y: 0.6).concatenating(CGAffineTransform(translationX: 0, y: 10))
             self.reactionsContainer.alpha = 0
-            self.menuContainer.transform = CGAffineTransform(translationX: 0, y: -15)
+            self.menuContainer.transform = CGAffineTransform(scaleX: 0.9, y: 0.9).concatenating(CGAffineTransform(translationX: 0, y: -20))
             self.menuContainer.alpha = 0
-            // Restore message to original position (Instagram behavior)
+            // Restore message to original position
             self.messageCell?.transform = self.originalCellTransform
+            // Unhighlight the message
+            self.messageCell?.unhighlightMessage()
         }) { _ in
             self.removeFromSuperview()
+            // Call dismiss callback to restore faded messages
+            self.onDismiss?()
         }
     }
 }

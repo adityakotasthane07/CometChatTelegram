@@ -1,16 +1,20 @@
 PODS:
   - CometChatSDK (4.0.72)
+  - lottie-ios (4.4.1)
 
 DEPENDENCIES:
   - CometChatSDK (= 4.0.72)
+  - lottie-ios
 
 SPEC REPOS:
   trunk:
     - CometChatSDK
+    - lottie-ios
 
 SPEC CHECKSUMS:
   CometChatSDK: 3214afcb5cb9377370e5c757fb76d68ab3b25086
+  lottie-ios: e047b1d2e6239b787cc5e9755b988869cf190494
 
-PODFILE CHECKSUM: 97f4c018520c0d3a68518503c6acbacb15fa0196
+PODFILE CHECKSUM: 8efa634fec22e26561eb4b6d85995b75f237c1d6
 
 COCOAPODS: 1.16.2

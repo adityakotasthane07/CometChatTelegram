@@ -160,12 +160,22 @@ class ChatsViewController: UIViewController, UITableViewDataSource, UITableViewD
 
         let conversation = conversations[indexPath.row]
 
+        // Handle user chat
         if let user = conversation.conversationWith as? User,
            let uid = user.uid,
            let name = user.name {
-
             let chatVC = MainChatViewController(
                 receiverUid: uid,
+                receiverName: name
+            )
+            navigationController?.pushViewController(chatVC, animated: true)
+        }
+        // Handle group chat
+        else if let group = conversation.conversationWith as? Group,
+                !group.guid.isEmpty,
+                let name = group.name {
+            let chatVC = MainChatViewController(
+                receiverGuid: group.guid,
                 receiverName: name
             )
             navigationController?.pushViewController(chatVC, animated: true)

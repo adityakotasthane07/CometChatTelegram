@@ -11,22 +11,62 @@ import CometChatSDK
 class MessageBubbleCell: UITableViewCell {
 
     static let identifier = "MessageBubbleCell"
+    private static let imageCache = NSCache<NSNumber, UIImage>()
 
     let bubbleView = UIView()
+    private let dustParticleView = UIView() // Container for dust particle animation
+    private var emitterLayer: CAEmitterLayer?
     private let messageLabel = UILabel()
+    let mediaImageView = UIImageView() // Made internal for frame access
+    private let fileContainerView = UIView()
+    private let fileIconImageView = UIImageView()
+    private let fileNameLabel = UILabel()
+    private let fileSizeLabel = UILabel()
     private let reactionsContainer = UIStackView()
     private let replyCountButton = UIButton(type: .system)
+    private let threadReplyButton = UIButton(type: .system) // Button to view thread for replied messages
+    private let editedLabel = UILabel() // Label for edited messages
     
     var onLongPress: ((BaseMessage) -> Void)?
     var onReplyCountTap: ((BaseMessage) -> Void)?
     var onReactionTap: ((BaseMessage) -> Void)?
+    var onMediaTap: ((BaseMessage) -> Void)?
+    var onImageLoaded: (() -> Void)? // Callback when image loads to update cell height
+    var onThreadReplyTap: ((BaseMessage) -> Void)? // Callback when thread reply button is tapped
 
     private var leadingConstraint: NSLayoutConstraint!
     private var trailingConstraint: NSLayoutConstraint!
+    private var reactionsLeadingConstraint: NSLayoutConstraint!
+    private var reactionsTrailingConstraint: NSLayoutConstraint!
+    private var reactionsLeadingToImageConstraint: NSLayoutConstraint?
+    private var reactionsTrailingToImageConstraint: NSLayoutConstraint?
     private var reactionsHeightConstraint: NSLayoutConstraint!
     private var replyButtonBottomConstraint: NSLayoutConstraint!
     private var bubbleBottomConstraint: NSLayoutConstraint!
     private var reactionsBottomConstraint: NSLayoutConstraint!
+    private var threadReplyBottomConstraint: NSLayoutConstraint!
+    private var editedLabelBottomConstraint: NSLayoutConstraint!
+    private var threadReplyTopToReplyCountConstraint: NSLayoutConstraint!
+    private var threadReplyTopToBubbleConstraint: NSLayoutConstraint!
+    private var editedLabelTopToThreadReplyConstraint: NSLayoutConstraint!
+    private var editedLabelTopToReplyCountConstraint: NSLayoutConstraint!
+    private var editedLabelTopToBubbleConstraint: NSLayoutConstraint!
+    private var messageLabelTopToBubbleConstraint: NSLayoutConstraint!
+    private var messageLabelTopToImageConstraint: NSLayoutConstraint!
+    private var messageLabelBottomToBubbleConstraint: NSLayoutConstraint!
+    private var mediaImageViewLeadingConstraint: NSLayoutConstraint?
+    private var mediaImageViewTrailingConstraint: NSLayoutConstraint?
+    private var mediaImageViewBottomConstraint: NSLayoutConstraint?
+    private var messageLabelBottomConstraint: NSLayoutConstraint?
+    private var fileContainerHeightConstraint: NSLayoutConstraint?
+    private var fileContainerTopConstraint: NSLayoutConstraint?
+    private var fileContainerBottomConstraint: NSLayoutConstraint?
+    private var fileContainerLeadingConstraint: NSLayoutConstraint?
+    private var fileContainerTrailingConstraint: NSLayoutConstraint?
+    private var bubbleMinWidthConstraint: NSLayoutConstraint?
+    
+    // Track loaded media to avoid reloading and resizing jitters
+    private var loadedMediaId: Int?
     private var message: BaseMessage?
     private var isOutgoing: Bool = false
 
@@ -44,14 +84,18 @@ class MessageBubbleCell: UITableViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        // Reactions container (above message) - Telegram/Instagram style
+        // Reactions container - positioned parallel to message (side by side)
         reactionsContainer.translatesAutoresizingMaskIntoConstraints = false
         reactionsContainer.axis = .horizontal
-        reactionsContainer.spacing = 6
+        reactionsContainer.spacing = 4
         reactionsContainer.alignment = .center
         reactionsContainer.distribution = .fill
+        reactionsContainer.backgroundColor = .clear
         reactionsContainer.isHidden = true
+        // Add to contentView (not bubbleView) so it can be positioned parallel
         contentView.addSubview(reactionsContainer)
+        // Ensure reactions appear in front
+        reactionsContainer.layer.zPosition = 1000
         
         // Reply count button
         replyCountButton.translatesAutoresizingMaskIntoConstraints = false
@@ -61,55 +105,251 @@ class MessageBubbleCell: UITableViewCell {
         replyCountButton.addTarget(self, action: #selector(replyCountTapped), for: .touchUpInside)
         replyCountButton.isHidden = true
         contentView.addSubview(replyCountButton)
+        
+        // Thread reply button (for messages that are replies in thread)
+        threadReplyButton.translatesAutoresizingMaskIntoConstraints = false
+        threadReplyButton.setTitleColor(.systemGray, for: .normal)
+        threadReplyButton.titleLabel?.font = .systemFont(ofSize: 12)
+        threadReplyButton.contentHorizontalAlignment = .leading
+        threadReplyButton.addTarget(self, action: #selector(threadReplyTapped), for: .touchUpInside)
+        threadReplyButton.isHidden = true
+        contentView.addSubview(threadReplyButton)
+        
+        // Edited label (for edited messages)
+        editedLabel.translatesAutoresizingMaskIntoConstraints = false
+        editedLabel.textColor = .systemGray
+        editedLabel.font = .systemFont(ofSize: 12)
+        editedLabel.text = "Edited"
+        editedLabel.isHidden = true
+        contentView.addSubview(editedLabel)
 
         bubbleView.translatesAutoresizingMaskIntoConstraints = false
         bubbleView.layer.cornerRadius = 18
+        // Ensure bubble sizes to content - strongly hug content horizontally (shrink to fit label)
+        // Bubble should hug content horizontally so short text stays narrow
+        bubbleView.setContentHuggingPriority(.required, for: .horizontal)
+        bubbleView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        bubbleView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        bubbleView.setContentCompressionResistancePriority(.required, for: .vertical)
+        // Don't clip reactions - they should appear on top
+        bubbleView.clipsToBounds = false
         contentView.addSubview(bubbleView)
+        
+        // Dust particle animation view (hidden by default)
+        dustParticleView.translatesAutoresizingMaskIntoConstraints = false
+        dustParticleView.isHidden = true
+        dustParticleView.clipsToBounds = false
+        bubbleView.addSubview(dustParticleView)
+        NSLayoutConstraint.activate([
+            dustParticleView.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor),
+            dustParticleView.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor),
+            dustParticleView.topAnchor.constraint(equalTo: bubbleView.topAnchor),
+            dustParticleView.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor)
+        ])
 
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.numberOfLines = 0
         messageLabel.font = .systemFont(ofSize: 16)
+        // Label hugs content (bubble shrinks to fit), resists compression
+        messageLabel.setContentHuggingPriority(.required, for: .vertical)
+        messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        messageLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        messageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        messageLabel.lineBreakMode = .byWordWrapping
         bubbleView.addSubview(messageLabel)
+        
+        // Media image view for photos
+        mediaImageView.translatesAutoresizingMaskIntoConstraints = false
+        mediaImageView.contentMode = .scaleAspectFit
+        mediaImageView.clipsToBounds = true
+        mediaImageView.layer.cornerRadius = 12
+        mediaImageView.isHidden = true
+        mediaImageView.isUserInteractionEnabled = true
+        let imageTap = UITapGestureRecognizer(target: self, action: #selector(mediaTapped))
+        mediaImageView.addGestureRecognizer(imageTap)
+        contentView.addSubview(mediaImageView)
+        
+        // File container view for documents/files
+        fileContainerView.translatesAutoresizingMaskIntoConstraints = false
+        fileContainerView.backgroundColor = UIColor.white.withAlphaComponent(0.15)
+        fileContainerView.layer.cornerRadius = 10
+        fileContainerView.isHidden = true
+        fileContainerView.isUserInteractionEnabled = true
+        let fileTap = UITapGestureRecognizer(target: self, action: #selector(mediaTapped))
+        fileContainerView.addGestureRecognizer(fileTap)
+        bubbleView.addSubview(fileContainerView)
+        
+        // File icon
+        fileIconImageView.translatesAutoresizingMaskIntoConstraints = false
+        fileIconImageView.contentMode = .scaleAspectFit
+        fileIconImageView.tintColor = .label
+        fileContainerView.addSubview(fileIconImageView)
+        
+        // File name label
+        fileNameLabel.translatesAutoresizingMaskIntoConstraints = false
+        fileNameLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        fileNameLabel.numberOfLines = 2
+        fileContainerView.addSubview(fileNameLabel)
+        
+        // File size label
+        fileSizeLabel.translatesAutoresizingMaskIntoConstraints = false
+        fileSizeLabel.font = .systemFont(ofSize: 12)
+        fileSizeLabel.textColor = .secondaryLabel
+        fileContainerView.addSubview(fileSizeLabel)
 
         leadingConstraint = bubbleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
         trailingConstraint = bubbleView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
         
+        // Reactions container constraints - positioned parallel to message (bubble, image, or file)
+        // For outgoing (right side): reactions on left (trailing constraint)
+        // For incoming (left side): reactions on right (leading constraint)
+        // Will be updated based on message type (text uses bubbleView, image uses mediaImageView, file uses bubbleView)
+        reactionsLeadingConstraint = reactionsContainer.leadingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: 4)
+        reactionsTrailingConstraint = reactionsContainer.trailingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: -4)
+        
+        // Additional constraints for media images (created dynamically when needed)
+        reactionsLeadingToImageConstraint = nil
+        reactionsTrailingToImageConstraint = nil
+        
         // Height constraint for reactions container (will be set to 0 when hidden)
         reactionsHeightConstraint = reactionsContainer.heightAnchor.constraint(equalToConstant: 0)
         reactionsHeightConstraint.priority = UILayoutPriority(999)
+        
+        // Reply button height constraint (required)
+        let replyButtonHeight = replyCountButton.heightAnchor.constraint(equalToConstant: 24)
+        replyButtonHeight.priority = UILayoutPriority(1000)
 
         NSLayoutConstraint.activate([
-            // Bubble view - positioned at top
-            bubbleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            bubbleView.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.7),
-            bubbleView.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            // Bubble view - positioned at top, let content determine size
+            bubbleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            // Text messages: max 75% width, bubble will size to label's content (label determines width)
+            bubbleView.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.75),
+            {
+                let c = bubbleView.widthAnchor.constraint(greaterThanOrEqualToConstant: 36)
+                c.priority = UILayoutPriority(999)
+                bubbleMinWidthConstraint = c
+                return c
+            }(),
             
-            // Reactions container - positioned 1pt below bubble
-            reactionsContainer.topAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: 1),
-            reactionsContainer.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 8),
-            reactionsContainer.trailingAnchor.constraint(lessThanOrEqualTo: bubbleView.trailingAnchor, constant: -8),
+            // Reactions container - positioned parallel to message (bubble/image/file)
+            // Center Y will be set dynamically based on message type
+            // For text/file: centerY with bubbleView
+            // For image: centerY with mediaImageView
+            // Will be set dynamically based on isOutgoing
             reactionsHeightConstraint,
             
-            // Reply count button - positioned below reactions
-            replyCountButton.topAnchor.constraint(equalTo: reactionsContainer.bottomAnchor, constant: 6),
+            // Reply count button - positioned below bubble (reactions are now inside bubble)
+            replyCountButton.topAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: 4),
             replyCountButton.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
-            replyCountButton.heightAnchor.constraint(equalToConstant: 24),
+            replyButtonHeight,
             
-            // Message label - flexible constraints
-            messageLabel.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 10),
-            messageLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
-            messageLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -12),
-            messageLabel.bottomAnchor.constraint(lessThanOrEqualTo: bubbleView.bottomAnchor, constant: -10)
+            // Thread reply button - positioned below reply count button (or bubble if no reply count)
+            // Will be set dynamically based on what's visible
+            threadReplyButton.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
+            threadReplyButton.heightAnchor.constraint(equalToConstant: 18),
+            
+            // Edited label - positioned below thread reply button (or reply count/bubble)
+            // Will be set dynamically based on what's visible
+            editedLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
+            editedLabel.heightAnchor.constraint(equalToConstant: 18),
+            
+            // Message label - equal padding on all sides (top/bottom via dedicated constraints)
+            messageLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 10),
+            messageLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -10),
+            
+            // Media image view constraints (positioned at top, will be adjusted based on message type)
+            mediaImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            // Max width constraint - images should not exceed 75% of screen width (like Telegram/Instagram)
+            mediaImageView.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.75),
+            // Max height constraint - reasonable limit for very tall images
+            mediaImageView.heightAnchor.constraint(lessThanOrEqualToConstant: 400),
+            // Min size constraints for images
+            mediaImageView.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
+            mediaImageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 100)
         ])
         
-        // Create bottom constraints that can be toggled (Instagram style - consistent spacing)
-        replyButtonBottomConstraint = replyCountButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8)
-        bubbleBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8)
-        reactionsBottomConstraint = reactionsContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8) // Reactions hover below bubble
+        // Store message label constraints to toggle between text and image caption
+        messageLabelTopToBubbleConstraint = messageLabel.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 10)
+        messageLabelTopToImageConstraint = messageLabel.topAnchor.constraint(equalTo: mediaImageView.bottomAnchor, constant: 10)
+        messageLabelBottomToBubbleConstraint = messageLabel.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: -10)
+        
+        // Default for text: label pinned to bubble
+        messageLabelTopToBubbleConstraint.isActive = true
+        messageLabelBottomToBubbleConstraint.isActive = true
+        messageLabelTopToImageConstraint.isActive = false
+        
+        // Store thread reply and edited label top constraints (will be toggled based on what's visible)
+        threadReplyTopToReplyCountConstraint = threadReplyButton.topAnchor.constraint(equalTo: replyCountButton.bottomAnchor, constant: 2)
+        threadReplyTopToBubbleConstraint = threadReplyButton.topAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: 2)
+        editedLabelTopToThreadReplyConstraint = editedLabel.topAnchor.constraint(equalTo: threadReplyButton.bottomAnchor, constant: 2)
+        editedLabelTopToReplyCountConstraint = editedLabel.topAnchor.constraint(equalTo: replyCountButton.bottomAnchor, constant: 2)
+        editedLabelTopToBubbleConstraint = editedLabel.topAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: 2)
+        
+        // Initially inactive
+        threadReplyTopToReplyCountConstraint.isActive = false
+        threadReplyTopToBubbleConstraint.isActive = false
+        editedLabelTopToThreadReplyConstraint.isActive = false
+        editedLabelTopToReplyCountConstraint.isActive = false
+        editedLabelTopToBubbleConstraint.isActive = false
+        
+        // Store media image view leading/trailing constraints (will be adjusted based on message type)
+        // These will be created dynamically in configureMediaMessage - don't set initial constraints here
+        // to avoid conflicts with width constraints
+        
+        // File container constraints - consistent sizing like Telegram/Instagram
+        // File container constraints (inactive by default; only activated for file messages)
+        fileContainerTopConstraint = fileContainerView.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 8)
+        fileContainerLeadingConstraint = fileContainerView.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 8)
+        fileContainerTrailingConstraint = fileContainerView.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -8)
+        fileContainerBottomConstraint = fileContainerView.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: -8)
+        fileContainerHeightConstraint = fileContainerView.heightAnchor.constraint(equalToConstant: 70)
+        fileContainerTopConstraint?.isActive = false
+        fileContainerBottomConstraint?.isActive = false
+        fileContainerLeadingConstraint?.isActive = false
+        fileContainerTrailingConstraint?.isActive = false
+        fileContainerHeightConstraint?.isActive = false
+        
+        NSLayoutConstraint.activate([
+            // File icon
+            fileIconImageView.leadingAnchor.constraint(equalTo: fileContainerView.leadingAnchor, constant: 12),
+            fileIconImageView.centerYAnchor.constraint(equalTo: fileContainerView.centerYAnchor),
+            fileIconImageView.widthAnchor.constraint(equalToConstant: 40),
+            fileIconImageView.heightAnchor.constraint(equalToConstant: 40),
+            
+            // File name
+            fileNameLabel.leadingAnchor.constraint(equalTo: fileIconImageView.trailingAnchor, constant: 12),
+            fileNameLabel.trailingAnchor.constraint(equalTo: fileContainerView.trailingAnchor, constant: -12),
+            fileNameLabel.topAnchor.constraint(equalTo: fileContainerView.topAnchor, constant: 12),
+            
+            // File size
+            fileSizeLabel.leadingAnchor.constraint(equalTo: fileIconImageView.trailingAnchor, constant: 12),
+            fileSizeLabel.trailingAnchor.constraint(equalTo: fileContainerView.trailingAnchor, constant: -12),
+            fileSizeLabel.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 4),
+            fileSizeLabel.bottomAnchor.constraint(lessThanOrEqualTo: fileContainerView.bottomAnchor, constant: -12)
+        ])
+        
+        // Create bottom constraints that can be toggled (Instagram/Telegram style - consistent spacing)
+        // Use lower priority to avoid conflicts during initial layout
+        replyButtonBottomConstraint = replyCountButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        bubbleBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        // Reactions are parallel to bubble, so they don't affect bottom constraint - use bubble bottom
+        reactionsBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        
+        // Bottom constraints for thread reply and edited indicators
+        threadReplyBottomConstraint = threadReplyButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        editedLabelBottomConstraint = editedLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        threadReplyBottomConstraint.priority = UILayoutPriority(999)
+        editedLabelBottomConstraint.priority = UILayoutPriority(999)
+        
+        // Set priorities - use high priority but not required to allow flexibility
+        replyButtonBottomConstraint.priority = UILayoutPriority(999)
+        bubbleBottomConstraint.priority = UILayoutPriority(999)
+        reactionsBottomConstraint.priority = UILayoutPriority(999)
         
         // Initially use bubble bottom constraint (when reply button is hidden)
         bubbleBottomConstraint.isActive = true
-        bubbleBottomConstraint.priority = UILayoutPriority(750)
+        threadReplyBottomConstraint.isActive = false
+        editedLabelBottomConstraint.isActive = false
         
         // Add long press gesture
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
@@ -120,6 +360,11 @@ class MessageBubbleCell: UITableViewCell {
     @objc private func replyCountTapped() {
         guard let message = message else { return }
         onReplyCountTap?(message)
+    }
+    
+    @objc private func threadReplyTapped() {
+        guard let message = message else { return }
+        onThreadReplyTap?(message)
     }
     
     private func updateReplyCount(_ count: Int) {
@@ -149,18 +394,69 @@ class MessageBubbleCell: UITableViewCell {
             replyCountButton.isHidden = false
             
             // Update bottom constraints
-            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: true)
+            let hasThreadReply = !threadReplyButton.isHidden
+            let hasEdited = !editedLabel.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: true, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            
+            // Update thread reply and edited label positions if visible
+            if hasThreadReply, let message = message {
+                updateThreadReplyIndicator(message: message)
+            }
+            if hasEdited, let message = message {
+                updateEditedIndicator(message: message)
+            }
         } else {
             replyCountButton.isHidden = true
             
             // Update bottom constraints
-            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: false)
+            let hasThreadReply = !threadReplyButton.isHidden
+            let hasEdited = !editedLabel.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: false, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            
+            // Update thread reply and edited label positions if visible
+            if hasThreadReply, let message = message {
+                updateThreadReplyIndicator(message: message)
+            }
+            if hasEdited, let message = message {
+                updateEditedIndicator(message: message)
+            }
         }
     }
     
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, let message = message else { return }
         onLongPress?(message)
+    }
+    
+    func highlightMessage() {
+        // Very prominent highlight effect - highly visible
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.8, options: .curveEaseOut) {
+            // Very thick border for maximum visibility
+            self.bubbleView.layer.borderWidth = 5
+            self.bubbleView.layer.borderColor = UIColor.systemBlue.cgColor
+            // Larger scale for prominence
+            self.bubbleView.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+            // Strong shadow for extra prominence
+            self.bubbleView.layer.shadowColor = UIColor.systemBlue.cgColor
+            self.bubbleView.layer.shadowOffset = CGSize(width: 0, height: 6)
+            self.bubbleView.layer.shadowRadius = 16
+            self.bubbleView.layer.shadowOpacity = 0.9
+            // Ensure full opacity
+            self.bubbleView.alpha = 1.0
+            // Bring to front
+            self.contentView.superview?.bringSubviewToFront(self.contentView)
+        }
+    }
+    
+    func unhighlightMessage() {
+        // Remove highlight effect smoothly
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.3, options: .curveEaseOut) {
+            self.bubbleView.layer.borderWidth = 0
+            self.bubbleView.layer.borderColor = nil
+            self.bubbleView.transform = .identity
+            self.bubbleView.layer.shadowOpacity = 0
+            self.bubbleView.alpha = 1.0
+        }
     }
     
     private func updateReactions() {
@@ -171,7 +467,10 @@ class MessageBubbleCell: UITableViewCell {
             reactionsContainer.isHidden = true
             reactionsHeightConstraint.constant = 0
             // Update bottom constraints when reactions are hidden
-            updateBottomConstraints(hasReactions: false, hasReplyCount: replyCountButton.isHidden == false)
+            let hasReplyCount = !replyCountButton.isHidden
+            let hasThreadReply = !threadReplyButton.isHidden
+            let hasEdited = !editedLabel.isHidden
+            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
             return
         }
         
@@ -183,12 +482,16 @@ class MessageBubbleCell: UITableViewCell {
             reactionsContainer.isHidden = true
             reactionsHeightConstraint.constant = 0
             // Update bottom constraints when reactions are hidden
-            updateBottomConstraints(hasReactions: false, hasReplyCount: replyCountButton.isHidden == false)
+            let hasReplyCount = !replyCountButton.isHidden
+            let hasThreadReply = !threadReplyButton.isHidden
+            let hasEdited = !editedLabel.isHidden
+            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
             return
         }
         
         reactionsContainer.isHidden = false
-        reactionsHeightConstraint.constant = 24 // Smaller height for reactions row
+        reactionsHeightConstraint.constant = 20 // Small height for reactions (just emoji size)
+        reactionsHeightConstraint.priority = UILayoutPriority(999) // Required when visible
         
         // Create reaction views for each reaction count (only one emoji per message)
         if let firstReaction = reactionCounts.first {
@@ -203,7 +506,10 @@ class MessageBubbleCell: UITableViewCell {
         }
         
         // Update bottom constraints when reactions are shown
-        updateBottomConstraints(hasReactions: true, hasReplyCount: replyCountButton.isHidden == false)
+        let hasReplyCount = !replyCountButton.isHidden
+        let hasThreadReply = !threadReplyButton.isHidden
+        let hasEdited = !editedLabel.isHidden
+        updateBottomConstraints(hasReactions: true, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
     }
     
     @objc private func reactionTapped() {
@@ -211,56 +517,117 @@ class MessageBubbleCell: UITableViewCell {
         onReactionTap?(message)
     }
     
-    private func updateBottomConstraints(hasReactions: Bool, hasReplyCount: Bool) {
+    @objc private func mediaTapped() {
+        guard let message = message else { return }
+        onMediaTap?(message)
+    }
+    
+    private func updateBottomConstraints(hasReactions: Bool, hasReplyCount: Bool, hasThreadReply: Bool = false, hasEdited: Bool = false) {
         // Deactivate all bottom constraints first
         bubbleBottomConstraint.isActive = false
         reactionsBottomConstraint.isActive = false
         replyButtonBottomConstraint.isActive = false
+        threadReplyBottomConstraint.isActive = false
+        editedLabelBottomConstraint.isActive = false
         
-        // Activate the appropriate bottom constraint based on what's visible
-        if hasReplyCount {
+        // Activate the appropriate bottom constraint based on what's visible (priority: edited > thread reply > reply count > reactions > bubble)
+        if hasEdited {
+            // Edited label is visible - use it as bottom anchor
+            editedLabelBottomConstraint.isActive = true
+        } else if hasThreadReply {
+            // Thread reply button is visible - use it as bottom anchor
+            threadReplyBottomConstraint.isActive = true
+        } else if hasReplyCount {
             // Reply count is visible - use it as bottom anchor
             replyButtonBottomConstraint.isActive = true
         } else if hasReactions {
-            // Reactions are visible - use reactions as bottom anchor (Instagram style - reactions hover below)
-            reactionsBottomConstraint.isActive = true
+            // Reactions are visible but parallel - use bubble as bottom anchor (reactions don't affect height)
+            bubbleBottomConstraint.isActive = true
         } else {
             // Only bubble is visible - use bubble as bottom anchor
             bubbleBottomConstraint.isActive = true
         }
     }
     
-    private func createReactionView(emoji: String, count: Int, reactedByMe: Bool) -> UIView {
-        let container = UIView()
-        
-        // Smaller size with opaque background
-        if reactedByMe {
-            container.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.8) // More opaque
-            container.layer.borderWidth = 1.5
-            container.layer.borderColor = UIColor.systemBlue.cgColor
+    private func updateThreadReplyIndicator(message: BaseMessage) {
+        // Check if message is a reply in thread (has parentMessageId)
+        if message.parentMessageId > 0 {
+            threadReplyButton.isHidden = false
+            threadReplyButton.setTitle("View thread", for: .normal)
+            
+            // Set top constraint based on what's above
+            threadReplyTopToReplyCountConstraint.isActive = false
+            threadReplyTopToBubbleConstraint.isActive = false
+            
+            if !replyCountButton.isHidden {
+                threadReplyTopToReplyCountConstraint.isActive = true
+            } else {
+                threadReplyTopToBubbleConstraint.isActive = true
+            }
+            
+            // Update bottom constraints to account for thread reply
+            let hasReactions = !reactionsContainer.isHidden && reactionsContainer.arrangedSubviews.count > 0
+            let hasReplyCount = !replyCountButton.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: hasReplyCount, hasThreadReply: true, hasEdited: !editedLabel.isHidden)
         } else {
-            container.backgroundColor = UIColor.systemGray5.withAlphaComponent(0.8) // More opaque
-            container.layer.borderWidth = 1
-            container.layer.borderColor = UIColor.systemGray4.cgColor
+            threadReplyButton.isHidden = true
+            threadReplyTopToReplyCountConstraint.isActive = false
+            threadReplyTopToBubbleConstraint.isActive = false
         }
-        
-        container.layer.cornerRadius = 12 // Smaller corner radius
-        
+    }
+    
+    private func updateEditedIndicator(message: BaseMessage) {
+        // Check if message was edited (has editedAt > 0)
+        if message.editedAt > 0 {
+            editedLabel.isHidden = false
+            
+            // Set top constraint based on what's above (priority: thread reply > reply count > bubble)
+            editedLabelTopToThreadReplyConstraint.isActive = false
+            editedLabelTopToReplyCountConstraint.isActive = false
+            editedLabelTopToBubbleConstraint.isActive = false
+            
+            if !threadReplyButton.isHidden {
+                editedLabelTopToThreadReplyConstraint.isActive = true
+            } else if !replyCountButton.isHidden {
+                editedLabelTopToReplyCountConstraint.isActive = true
+            } else {
+                editedLabelTopToBubbleConstraint.isActive = true
+            }
+            
+            // Update bottom constraints to account for edited label
+            let hasReactions = !reactionsContainer.isHidden && reactionsContainer.arrangedSubviews.count > 0
+            let hasReplyCount = !replyCountButton.isHidden
+            let hasThreadReply = !threadReplyButton.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: true)
+        } else {
+            editedLabel.isHidden = true
+            editedLabelTopToThreadReplyConstraint.isActive = false
+            editedLabelTopToReplyCountConstraint.isActive = false
+            editedLabelTopToBubbleConstraint.isActive = false
+            
+            // Update bottom constraints without edited label
+            let hasReactions = !reactionsContainer.isHidden && reactionsContainer.arrangedSubviews.count > 0
+            let hasReplyCount = !replyCountButton.isHidden
+            let hasThreadReply = !threadReplyButton.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: false)
+        }
+    }
+    
+    private func createReactionView(emoji: String, count: Int, reactedByMe: Bool) -> UIView {
+        // Simple emoji label - no container, no background, just the emoji
         let emojiLabel = UILabel()
         emojiLabel.text = emoji
-        emojiLabel.font = .systemFont(ofSize: 16) // Smaller font
+        emojiLabel.font = .systemFont(ofSize: 16) // Small size
         emojiLabel.textAlignment = .center
         emojiLabel.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(emojiLabel)
         
+        // No container needed - just return the label
         NSLayoutConstraint.activate([
-            emojiLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            emojiLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            container.widthAnchor.constraint(equalToConstant: 24), // Smaller width
-            container.heightAnchor.constraint(equalToConstant: 24) // Smaller height
+            emojiLabel.widthAnchor.constraint(equalToConstant: 20),
+            emojiLabel.heightAnchor.constraint(equalToConstant: 20)
         ])
         
-        return container
+        return emojiLabel
     }
 
     func configure(message: BaseMessage, isOutgoing: Bool, replyCount: Int = 0) {
@@ -276,13 +643,63 @@ class MessageBubbleCell: UITableViewCell {
                 reactionsContainer.isHidden = true
                 reactionsHeightConstraint.constant = 0
                 replyCountButton.isHidden = true
-                updateBottomConstraints(hasReactions: false, hasReplyCount: false)
+                threadReplyButton.isHidden = true
+                editedLabel.isHidden = true
+                updateBottomConstraints(hasReactions: false, hasReplyCount: false, hasThreadReply: false, hasEdited: false)
                 return
             }
         }
         
         // Ensure bubble is visible for non-deleted messages
         bubbleView.isHidden = false
+        
+        // Hide media views initially and reset constraints
+        mediaImageView.isHidden = true
+        fileContainerView.isHidden = true
+        bubbleView.isHidden = false // Show bubble by default
+        messageLabel.isHidden = false
+        // Reset label constraints
+        messageLabelTopToImageConstraint.isActive = false
+        messageLabelTopToBubbleConstraint.isActive = true
+        messageLabelBottomToBubbleConstraint.isActive = true
+        messageLabelBottomConstraint?.isActive = false
+        
+        // Reset message label constraint to default (top of bubble)
+        messageLabelTopToImageConstraint.isActive = false
+        messageLabelTopToBubbleConstraint.isActive = true
+        // Remove any bottom constraint that might have been set for image captions
+        if let labelBottomConstraint = messageLabelBottomConstraint {
+            labelBottomConstraint.isActive = false
+            messageLabelBottomConstraint = nil
+        }
+        
+        // Reset image constraints - deactivate any existing dynamic constraints
+        // This ensures we don't have conflicting constraints when switching between message types
+        if let leadingConstraint = mediaImageViewLeadingConstraint {
+            leadingConstraint.isActive = false
+            mediaImageViewLeadingConstraint = nil
+        }
+        if let trailingConstraint = mediaImageViewTrailingConstraint {
+            trailingConstraint.isActive = false
+            mediaImageViewTrailingConstraint = nil
+        }
+        if let bottomConstraint = mediaImageViewBottomConstraint {
+            bottomConstraint.isActive = false
+            mediaImageViewBottomConstraint = nil
+        }
+        if let labelBottomConstraint = messageLabelBottomConstraint {
+            labelBottomConstraint.isActive = false
+            messageLabelBottomConstraint = nil
+        }
+        
+        // Also remove aspect ratio constraint if it exists
+        imageAspectRatioConstraint?.isActive = false
+        imageAspectRatioConstraint = nil
+        
+        // Reset file container constraints
+        fileContainerHeightConstraint?.isActive = false
+        fileContainerTopConstraint?.isActive = false
+        fileContainerBottomConstraint?.isActive = false
         
         if let textMessage = message as? TextMessage {
             // Check if text is empty or just whitespace
@@ -293,22 +710,113 @@ class MessageBubbleCell: UITableViewCell {
             } else {
                 messageLabel.text = textMessage.text
             }
+            // Text messages: show bubble, size to content
+            bubbleView.isHidden = false
+            mediaImageView.isHidden = true
+            fileContainerView.isHidden = true
+            fileContainerHeightConstraint?.isActive = false
+            fileContainerTopConstraint?.isActive = false
+            fileContainerBottomConstraint?.isActive = false
+            fileContainerLeadingConstraint?.isActive = false
+            fileContainerTrailingConstraint?.isActive = false
+            messageLabel.isHidden = false
+            loadedMediaId = nil
+            bubbleMinWidthConstraint?.isActive = true
+            
+            // Use bubble-based constraints for text
+            messageLabelTopToImageConstraint.isActive = false
+            messageLabelTopToBubbleConstraint.isActive = true
+            messageLabelBottomConstraint?.isActive = false
+            messageLabelBottomToBubbleConstraint.isActive = true
+            // Constrain wrapping to the same max width as bubble (75% - padding)
+            let maxBubbleWidth = UIScreen.main.bounds.width * 0.75 - 20
+            messageLabel.preferredMaxLayoutWidth = maxBubbleWidth
+            
+            // Apply bubble constraints for text messages
+            leadingConstraint.isActive = !isOutgoing
+            trailingConstraint.isActive = isOutgoing
+            
+            // Deactivate image-based reaction constraints for text messages
+            reactionsLeadingToImageConstraint?.isActive = false
+            reactionsTrailingToImageConstraint?.isActive = false
+            // Remove old centerY constraint if exists
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY && constraint.secondItem === mediaImageView {
+                    constraint.isActive = false
+                }
+            }
+            
+            // Position reactions parallel to bubble (4px spacing)
+            // Outgoing messages (right side): reactions on left
+            // Incoming messages (left side): reactions on right
+            reactionsLeadingConstraint.isActive = !isOutgoing // Right side for incoming
+            reactionsTrailingConstraint.isActive = isOutgoing // Left side for outgoing
+            
+            // Remove old centerY constraints before creating new one
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY {
+                    constraint.isActive = false
+                }
+            }
+            // Center Y with bubble for text messages
+            reactionsContainer.centerYAnchor.constraint(equalTo: bubbleView.centerYAnchor).isActive = true
+        } else if let mediaMessage = message as? MediaMessage {
+            // Handle media messages - show image or file based on type
+            configureMediaMessage(mediaMessage)
+            
+            // Don't apply bubble constraints for image messages (they don't use bubble)
+            if mediaMessage.messageType != .image {
+                leadingConstraint.isActive = !isOutgoing
+                trailingConstraint.isActive = isOutgoing
+                
+                // For file messages, deactivate image-based constraints and use bubble-based
+                reactionsLeadingToImageConstraint?.isActive = false
+                reactionsTrailingToImageConstraint?.isActive = false
+                // Remove old centerY constraint if exists
+                reactionsContainer.constraints.forEach { constraint in
+                    if constraint.firstAttribute == .centerY && constraint.secondItem === mediaImageView {
+                        constraint.isActive = false
+                    }
+                }
+                
+                // Position reactions parallel to bubble (4px spacing) for file messages
+                // Outgoing messages (right side): reactions on left
+                // Incoming messages (left side): reactions on right
+                reactionsLeadingConstraint.isActive = !isOutgoing // Right side for incoming
+                reactionsTrailingConstraint.isActive = isOutgoing // Left side for outgoing
+                
+                // Remove old centerY constraints before creating new one
+                reactionsContainer.constraints.forEach { constraint in
+                    if constraint.firstAttribute == .centerY {
+                        constraint.isActive = false
+                    }
+                }
+                // Center Y with bubble for file messages
+                reactionsContainer.centerYAnchor.constraint(equalTo: bubbleView.centerYAnchor).isActive = true
+            }
         } else {
-            // For non-text messages (MediaMessage), check if it's deleted
-            // MediaMessage might not have deletedAt, so we show it normally
-            // But if it was a text message that got converted, it would be filtered out already
+            // Fallback for other message types
             messageLabel.text = "📎 Media"
+            bubbleView.isHidden = false
+            fileContainerHeightConstraint?.isActive = false
+            fileContainerTopConstraint?.isActive = false
+            fileContainerBottomConstraint?.isActive = false
+            fileContainerLeadingConstraint?.isActive = false
+            fileContainerTrailingConstraint?.isActive = false
+            leadingConstraint.isActive = !isOutgoing
+            trailingConstraint.isActive = isOutgoing
         }
-
-        leadingConstraint.isActive = !isOutgoing
-        trailingConstraint.isActive = isOutgoing
 
         if isOutgoing {
             bubbleView.backgroundColor = .systemBlue
             messageLabel.textColor = .white
+            // Update file container background for outgoing
+            fileContainerView.backgroundColor = UIColor.white.withAlphaComponent(0.2)
         } else {
             bubbleView.backgroundColor = .systemGray5
             messageLabel.textColor = .label
+            // Update file container background for incoming
+            fileContainerView.backgroundColor = UIColor.white.withAlphaComponent(0.3)
         }
         
         // Update reactions
@@ -316,7 +824,612 @@ class MessageBubbleCell: UITableViewCell {
         
         // Update reply count
         updateReplyCount(replyCount)
-
+        
+        // Update thread reply indicator (if message is a reply in thread)
+        updateThreadReplyIndicator(message: message)
+        
+        // Update edited indicator (if message was edited)
+        updateEditedIndicator(message: message)
+        
+        // Don't force layout here - let UITableView handle sizing automatically
+        // This prevents lag during scrolling
+        
+        // Debug: print bubble height after layout to diagnose sizing
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.contentView.layoutIfNeeded()
+            let bubbleHeight = self.bubbleView.frame.height
+            let bubbleWidth = self.bubbleView.frame.width
+            print("🟦 [MessageBubbleCell] messageId=\(message.id) bubble size: \(bubbleWidth)x\(bubbleHeight) text='\(self.messageLabel.text ?? "")'")
+        }
+    }
+    
+    private func configureMediaMessage(_ mediaMessage: MediaMessage) {
+        guard let attachment = mediaMessage.attachment else {
+            messageLabel.text = "📎 Media"
+            return
+        }
+        
+        let messageType = mediaMessage.messageType
+        
+            // Handle images
+        if messageType == .image {
+            // Hide bubble for images - show only the image
+            bubbleView.isHidden = true
+            fileContainerView.isHidden = true
+            fileContainerHeightConstraint?.isActive = false
+            fileContainerTopConstraint?.isActive = false
+            fileContainerBottomConstraint?.isActive = false
+            fileContainerLeadingConstraint?.isActive = false
+            fileContainerTrailingConstraint?.isActive = false
+            mediaImageView.isHidden = false
+            bubbleMinWidthConstraint?.isActive = false
+            
+            // Deactivate bubble-based reaction constraints
+            reactionsLeadingConstraint.isActive = false
+            reactionsTrailingConstraint.isActive = false
+            
+            // Create and activate image-based reaction constraints
+            reactionsLeadingToImageConstraint?.isActive = false
+            reactionsTrailingToImageConstraint?.isActive = false
+            
+            reactionsLeadingToImageConstraint = reactionsContainer.leadingAnchor.constraint(equalTo: mediaImageView.trailingAnchor, constant: 4)
+            reactionsTrailingToImageConstraint = reactionsContainer.trailingAnchor.constraint(equalTo: mediaImageView.leadingAnchor, constant: -4)
+            
+            // Position reactions parallel to image (4px spacing)
+            // Outgoing messages (right side): reactions on left
+            // Incoming messages (left side): reactions on right
+            reactionsLeadingToImageConstraint?.isActive = !isOutgoing // Right side for incoming
+            reactionsTrailingToImageConstraint?.isActive = isOutgoing // Left side for outgoing
+            
+            // Remove old centerY constraints before creating new one
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY {
+                    constraint.isActive = false
+                }
+            }
+            // Update centerY to align with image
+            reactionsContainer.centerYAnchor.constraint(equalTo: mediaImageView.centerYAnchor).isActive = true
+            
+            // Deactivate any existing constraints
+            if let leadingConstraint = mediaImageViewLeadingConstraint {
+                leadingConstraint.isActive = false
+            }
+            if let trailingConstraint = mediaImageViewTrailingConstraint {
+                trailingConstraint.isActive = false
+            }
+            if let bottomConstraint = mediaImageViewBottomConstraint {
+                bottomConstraint.isActive = false
+            }
+            
+            // Create new constraints based on message direction
+            // Set primary side constraint - width will be determined by aspect ratio and max width
+            if isOutgoing {
+                // Outgoing: align to right edge
+                mediaImageViewTrailingConstraint = mediaImageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+                mediaImageViewTrailingConstraint?.priority = UILayoutPriority(1000)
+                mediaImageViewTrailingConstraint?.isActive = true
+                // Ensure it doesn't go too far left
+                mediaImageViewLeadingConstraint = mediaImageView.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 60)
+                mediaImageViewLeadingConstraint?.priority = UILayoutPriority(999)
+                mediaImageViewLeadingConstraint?.isActive = true
+            } else {
+                // Incoming: align to left edge
+                mediaImageViewLeadingConstraint = mediaImageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
+                mediaImageViewLeadingConstraint?.priority = UILayoutPriority(1000)
+                mediaImageViewLeadingConstraint?.isActive = true
+                // Ensure it doesn't go too far right
+                mediaImageViewTrailingConstraint = mediaImageView.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -60)
+                mediaImageViewTrailingConstraint?.priority = UILayoutPriority(999)
+                mediaImageViewTrailingConstraint?.isActive = true
+            }
+            
+            // Show caption if available (below image, without bubble)
+            if let caption = mediaMessage.caption, !caption.isEmpty {
+                messageLabel.isHidden = false
+                messageLabel.text = caption
+                messageLabel.textColor = .label
+                messageLabel.backgroundColor = .clear
+                // Position label below image
+                messageLabelTopToBubbleConstraint.isActive = false
+                messageLabelTopToImageConstraint.isActive = true
+                // Label should be at bottom for caption (determines cell height)
+                messageLabelBottomToBubbleConstraint.isActive = false
+                messageLabelBottomConstraint = messageLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+                messageLabelBottomConstraint?.priority = UILayoutPriority(999)
+                messageLabelBottomConstraint?.isActive = true
+            } else {
+                messageLabel.isHidden = true
+                messageLabelTopToImageConstraint.isActive = false
+                messageLabelTopToBubbleConstraint.isActive = true
+                messageLabelBottomToBubbleConstraint.isActive = false
+                // Image should be at bottom when no caption (determines cell height)
+                mediaImageViewBottomConstraint = mediaImageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+                mediaImageViewBottomConstraint?.priority = UILayoutPriority(999)
+                mediaImageViewBottomConstraint?.isActive = true
+            }
+            
+            // Load image from URL
+            let imageUrl = attachment.fileUrl
+            let cacheKey = NSNumber(value: mediaMessage.id)
+            if let cached = MessageBubbleCell.imageCache.object(forKey: cacheKey) {
+                mediaImageView.image = cached
+                updateImageConstraints(for: cached)
+                loadedMediaId = mediaMessage.id
+            } else if !imageUrl.isEmpty, let url = URL(string: imageUrl) {
+                loadImage(from: url, messageId: mediaMessage.id)
+            } else if let filePath = mediaMessage.filePath, !filePath.isEmpty, let url = URL(string: filePath) {
+                loadImage(from: url, messageId: mediaMessage.id)
+            } else {
+                // Fallback: show placeholder
+                mediaImageView.image = UIImage(systemName: "photo")
+                mediaImageView.tintColor = .systemGray
+                loadedMediaId = mediaMessage.id
+            }
+        }
+        // Handle files (PDF, documents, etc.)
+        else if messageType == .file {
+            messageLabel.isHidden = true
+            mediaImageView.isHidden = true
+            fileContainerView.isHidden = false
+            fileContainerHeightConstraint?.isActive = true
+            fileContainerTopConstraint?.isActive = true
+            fileContainerBottomConstraint?.isActive = true
+            fileContainerLeadingConstraint?.isActive = true
+            fileContainerTrailingConstraint?.isActive = true
+            loadedMediaId = nil
+            bubbleMinWidthConstraint?.isActive = false
+            
+            // Deactivate image-based reaction constraints for file messages
+            reactionsLeadingToImageConstraint?.isActive = false
+            reactionsTrailingToImageConstraint?.isActive = false
+            // Remove old centerY constraint if exists
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY && constraint.secondItem === mediaImageView {
+                    constraint.isActive = false
+                }
+            }
+            
+            // Position reactions parallel to bubble (4px spacing) for file messages
+            // Outgoing messages (right side): reactions on left
+            // Incoming messages (left side): reactions on right
+            reactionsLeadingConstraint.isActive = !isOutgoing // Right side for incoming
+            reactionsTrailingConstraint.isActive = isOutgoing // Left side for outgoing
+            
+            // Remove old centerY constraints before creating new one
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY {
+                    constraint.isActive = false
+                }
+            }
+            // Center Y with bubble for file messages
+            reactionsContainer.centerYAnchor.constraint(equalTo: bubbleView.centerYAnchor).isActive = true
+            
+            // Set file icon based on extension
+            let fileExtension = attachment.fileExtension.lowercased()
+            let fileIcon = getFileIcon(for: fileExtension)
+            fileIconImageView.image = UIImage(systemName: fileIcon)
+            
+            // Set file name
+            fileNameLabel.text = attachment.fileName.isEmpty ? "File" : attachment.fileName
+            fileNameLabel.textColor = isOutgoing ? .white : .label
+            
+            // Set file size
+            let fileSize = attachment.fileSize
+            if fileSize > 0 {
+                fileSizeLabel.text = formatFileSize(Int(fileSize))
+            } else {
+                fileSizeLabel.text = "Unknown size"
+            }
+            fileSizeLabel.textColor = isOutgoing ? .white.withAlphaComponent(0.8) : .secondaryLabel
+            
+            // Adjust icon color
+            fileIconImageView.tintColor = isOutgoing ? .white : .systemBlue
+        }
+        // Handle other media types (video, audio)
+        else {
+            messageLabel.isHidden = false
+            mediaImageView.isHidden = true
+            fileContainerView.isHidden = true
+            fileContainerHeightConstraint?.isActive = false
+            fileContainerTopConstraint?.isActive = false
+            fileContainerBottomConstraint?.isActive = false
+            fileContainerLeadingConstraint?.isActive = false
+            fileContainerTrailingConstraint?.isActive = false
+            bubbleMinWidthConstraint?.isActive = true
+            
+            let mediaTypeIcon = messageType == .video ? "🎥" : (messageType == .audio ? "🎵" : "📎")
+            messageLabel.text = "\(mediaTypeIcon) Media"
+            
+            // Deactivate image-based reaction constraints for other media types
+            reactionsLeadingToImageConstraint?.isActive = false
+            reactionsTrailingToImageConstraint?.isActive = false
+            // Remove old centerY constraint if exists
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY && constraint.secondItem === mediaImageView {
+                    constraint.isActive = false
+                }
+            }
+            
+            // Position reactions parallel to bubble (4px spacing) for other media types
+            // Outgoing messages (right side): reactions on left
+            // Incoming messages (left side): reactions on right
+            reactionsLeadingConstraint.isActive = !isOutgoing // Right side for incoming
+            reactionsTrailingConstraint.isActive = isOutgoing // Left side for outgoing
+            
+            // Remove old centerY constraints before creating new one
+            reactionsContainer.constraints.forEach { constraint in
+                if constraint.firstAttribute == .centerY {
+                    constraint.isActive = false
+                }
+            }
+            // Center Y with bubble for other media types
+            reactionsContainer.centerYAnchor.constraint(equalTo: bubbleView.centerYAnchor).isActive = true
+        }
+    }
+    
+    private func loadImage(from url: URL, messageId: Int?) {
+        // Check if it's a local file
+        if url.isFileURL {
+            if let imageData = try? Data(contentsOf: url),
+               let image = UIImage(data: imageData) {
+                DispatchQueue.main.async {
+                    self.mediaImageView.image = image
+                    self.updateImageConstraints(for: image)
+                    if let id = messageId {
+                        MessageBubbleCell.imageCache.setObject(image, forKey: NSNumber(value: id))
+                        self.loadedMediaId = id
+                    }
+                }
+            } else {
+                // Fallback placeholder
+                DispatchQueue.main.async {
+                    self.mediaImageView.image = UIImage(systemName: "photo")
+                    self.mediaImageView.tintColor = .systemGray
+                    if let id = messageId {
+                        self.loadedMediaId = id
+                    }
+                }
+            }
+        } else {
+            // Load from remote URL using URLSession
+            URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+                guard let self = self, let data = data, error == nil,
+                      let image = UIImage(data: data) else {
+                    DispatchQueue.main.async {
+                        self?.mediaImageView.image = UIImage(systemName: "photo")
+                        self?.mediaImageView.tintColor = .systemGray
+                        if let id = messageId {
+                            self?.loadedMediaId = id
+                        }
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.mediaImageView.image = image
+                    self.updateImageConstraints(for: image)
+                    if let id = messageId {
+                        MessageBubbleCell.imageCache.setObject(image, forKey: NSNumber(value: id))
+                        self.loadedMediaId = id
+                    }
+                }
+            }.resume()
+        }
+    }
+    
+    private var imageAspectRatioConstraint: NSLayoutConstraint?
+    
+    private func updateImageConstraints(for image: UIImage) {
+        // Remove existing aspect ratio constraint
+        imageAspectRatioConstraint?.isActive = false
+        imageAspectRatioConstraint = nil
+        
+        // Calculate aspect ratio from image
+        let imageSize = image.size
+        guard imageSize.height > 0 else { return }
+        
+        let aspectRatio = imageSize.width / imageSize.height
+        
+        // Calculate max width (75% of screen like Telegram/Instagram)
+        let maxWidth = UIScreen.main.bounds.width * 0.75
+        let maxHeight: CGFloat = 400
+        
+        // Calculate display size maintaining aspect ratio
+        var displayWidth = imageSize.width
+        var displayHeight = imageSize.height
+        
+        // Scale down if too wide
+        if displayWidth > maxWidth {
+            displayWidth = maxWidth
+            displayHeight = displayWidth / aspectRatio
+        }
+        
+        // Scale down if too tall
+        if displayHeight > maxHeight {
+            displayHeight = maxHeight
+            displayWidth = displayHeight * aspectRatio
+        }
+        
+        // Ensure minimum size (like Telegram/Instagram)
+        displayWidth = max(displayWidth, 150)
+        displayHeight = max(displayHeight, 150)
+        
+        // Add aspect ratio constraint to maintain image proportions
+        // This ensures consistent sizing like Instagram/Telegram
+        imageAspectRatioConstraint = mediaImageView.widthAnchor.constraint(equalTo: mediaImageView.heightAnchor, multiplier: aspectRatio)
+        imageAspectRatioConstraint?.priority = UILayoutPriority(999)
+        imageAspectRatioConstraint?.isActive = true
+        
+        // Make image view rounded corners for cleaner look (like Instagram/Telegram)
+        mediaImageView.layer.cornerRadius = 12
+        mediaImageView.layer.masksToBounds = true
+        mediaImageView.contentMode = .scaleAspectFit // Show full image without cropping
+        
+        // Notify that image has loaded so table view can update cell height
+        DispatchQueue.main.async { [weak self] in
+            self?.onImageLoaded?()
+        }
+    }
+    
+    private func getFileIcon(for extension: String) -> String {
+        switch `extension` {
+        case "pdf":
+            return "doc.fill"
+        case "doc", "docx":
+            return "doc.text.fill"
+        case "xls", "xlsx":
+            return "tablecells.fill"
+        case "ppt", "pptx":
+            return "rectangle.stack.fill"
+        case "txt":
+            return "doc.plaintext.fill"
+        case "zip", "rar":
+            return "archivebox.fill"
+        default:
+            return "doc.fill"
+        }
+    }
+    
+    private func formatFileSize(_ bytes: Int) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytes))
+    }
+    
+    // MARK: - Dust Particle Animation (Telegram-style)
+    
+    func playDeleteAnimation(completion: @escaping () -> Void) {
+        // Ensure layout is complete before setting up animation
         layoutIfNeeded()
+        bubbleView.layoutIfNeeded()
+        dustParticleView.layoutIfNeeded()
+        
+        // Hide content immediately so message appears gone
+        messageLabel.alpha = 0
+        mediaImageView.alpha = 0
+        fileContainerView.alpha = 0
+        reactionsContainer.alpha = 0
+        replyCountButton.alpha = 0
+        
+        // Setup and play dust particle animation
+        setupDustParticles()
+        dustParticleView.isHidden = false
+        
+        // Update emitter position and size to match current bubble bounds
+        let bubbleBounds = bubbleView.bounds
+        emitterLayer?.emitterPosition = CGPoint(x: bubbleBounds.midX, y: bubbleBounds.midY)
+        emitterLayer?.emitterSize = bubbleBounds.size
+        
+        // Start emitting particles
+        emitterLayer?.birthRate = 1.0
+        
+        // Animate bubble fade out while particles emit (Telegram-style)
+        UIView.animate(withDuration: 0.5, delay: 0, options: .curveEaseOut, animations: {
+            self.bubbleView.alpha = 0
+            self.bubbleView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95) // Slight shrink
+        }) { _ in
+            // Stop emitter after a brief delay to let particles finish
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self = self else { return }
+                self.emitterLayer?.birthRate = 0
+                self.dustParticleView.isHidden = true
+                
+                // Don't restore alphas here - let prepareForReuse handle it
+                // This prevents the message from flashing back before deletion
+                completion()
+            }
+        }
+    }
+    
+    private func setupDustParticles() {
+        // Remove existing emitter if any
+        emitterLayer?.removeFromSuperlayer()
+        
+        // Ensure layout is up to date
+        bubbleView.layoutIfNeeded()
+        dustParticleView.layoutIfNeeded()
+        
+        // Create emitter layer
+        let emitter = CAEmitterLayer()
+        let bubbleBounds = bubbleView.bounds
+        emitter.emitterPosition = CGPoint(x: bubbleBounds.midX, y: bubbleBounds.midY)
+        emitter.emitterSize = bubbleBounds.size
+        emitter.emitterShape = .rectangle
+        emitter.renderMode = .additive
+        
+        // Create dust particle cells - multiple sizes for realistic effect
+        var cells: [CAEmitterCell] = []
+        
+        // Small particles (most common)
+        let smallCell = CAEmitterCell()
+        smallCell.contents = createParticleImage(size: CGSize(width: 1.5, height: 1.5), color: UIColor.systemGray.withAlphaComponent(0.8)).cgImage
+        smallCell.birthRate = 40.0
+        smallCell.lifetime = 0.6
+        smallCell.velocity = 60
+        smallCell.velocityRange = 40
+        smallCell.emissionRange = .pi * 2
+        smallCell.scale = 0.4
+        smallCell.scaleRange = 0.2
+        smallCell.alphaSpeed = -2.0
+        smallCell.alphaRange = 0.2
+        smallCell.yAcceleration = 30
+        cells.append(smallCell)
+        
+        // Medium particles
+        let mediumCell = CAEmitterCell()
+        mediumCell.contents = createParticleImage(size: CGSize(width: 2.5, height: 2.5), color: UIColor.systemGray.withAlphaComponent(0.9)).cgImage
+        mediumCell.birthRate = 25.0
+        mediumCell.lifetime = 0.7
+        mediumCell.velocity = 80
+        mediumCell.velocityRange = 50
+        mediumCell.emissionRange = .pi * 2
+        mediumCell.scale = 0.6
+        mediumCell.scaleRange = 0.3
+        mediumCell.alphaSpeed = -1.8
+        mediumCell.alphaRange = 0.3
+        mediumCell.yAcceleration = 50
+        cells.append(mediumCell)
+        
+        // Large particles (fewer)
+        let largeCell = CAEmitterCell()
+        largeCell.contents = createParticleImage(size: CGSize(width: 3.5, height: 3.5), color: UIColor.systemGray.withAlphaComponent(1.0)).cgImage
+        largeCell.birthRate = 15.0
+        largeCell.lifetime = 0.8
+        largeCell.velocity = 100
+        largeCell.velocityRange = 60
+        largeCell.emissionRange = .pi * 2
+        largeCell.scale = 0.8
+        largeCell.scaleRange = 0.4
+        largeCell.alphaSpeed = -1.5
+        largeCell.alphaRange = 0.4
+        largeCell.yAcceleration = 70
+        cells.append(largeCell)
+        
+        emitter.emitterCells = cells
+        emitter.birthRate = 1.0
+        
+        // Add to dust particle view
+        dustParticleView.layer.addSublayer(emitter)
+        emitterLayer = emitter
+    }
+    
+    private func createParticleImage(size: CGSize, color: UIColor) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { context in
+            color.setFill()
+            context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+        }
+    }
+    
+    override func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority, verticalFittingPriority: UILayoutPriority) -> CGSize {
+        // Set content view width to target width for proper sizing
+        contentView.frame = CGRect(origin: .zero, size: CGSize(width: targetSize.width, height: 0))
+        contentView.setNeedsLayout()
+        contentView.layoutIfNeeded()
+        
+        // Calculate size based on content - use compressed size for height
+        let size = contentView.systemLayoutSizeFitting(
+            CGSize(width: targetSize.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: horizontalFittingPriority,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        
+        // Return content-based size - ensure width matches target, height from content
+        return CGSize(width: targetSize.width, height: max(size.height, 36)) // Minimum cell height
+    }
+    
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        
+        // Clean up dust particle animation
+        emitterLayer?.removeFromSuperlayer()
+        emitterLayer = nil
+        dustParticleView.isHidden = true
+        
+        // Restore all alphas and transforms (for cell reuse)
+        bubbleView.alpha = 1
+        bubbleView.transform = .identity
+        bubbleView.layer.borderWidth = 0
+        bubbleView.layer.borderColor = nil
+        bubbleView.layer.shadowOpacity = 0
+        messageLabel.alpha = 1
+        mediaImageView.alpha = 1
+        fileContainerView.alpha = 1
+        reactionsContainer.alpha = 1
+        replyCountButton.alpha = 1
+        
+        // Reset all dynamic constraints when reusing cell to avoid conflicts
+        imageAspectRatioConstraint?.isActive = false
+        imageAspectRatioConstraint = nil
+        
+        mediaImageViewBottomConstraint?.isActive = false
+        mediaImageViewBottomConstraint = nil
+        
+        messageLabelBottomConstraint?.isActive = false
+        messageLabelBottomConstraint = nil
+        messageLabelBottomToBubbleConstraint?.isActive = false
+        
+        // Reset image view constraints
+        mediaImageViewLeadingConstraint?.isActive = false
+        mediaImageViewLeadingConstraint = nil
+        mediaImageViewTrailingConstraint?.isActive = false
+        mediaImageViewTrailingConstraint = nil
+        fileContainerHeightConstraint?.isActive = false
+        fileContainerTopConstraint?.isActive = false
+        fileContainerBottomConstraint?.isActive = false
+        fileContainerLeadingConstraint?.isActive = false
+        fileContainerTrailingConstraint?.isActive = false
+        
+        // Reset label constraints
+        messageLabelTopToImageConstraint.isActive = false
+        messageLabelTopToBubbleConstraint.isActive = true
+        messageLabelBottomToBubbleConstraint.isActive = true
+        
+        // Reset thread reply and edited label constraints
+        threadReplyTopToReplyCountConstraint.isActive = false
+        threadReplyTopToBubbleConstraint.isActive = false
+        editedLabelTopToThreadReplyConstraint.isActive = false
+        editedLabelTopToReplyCountConstraint.isActive = false
+        editedLabelTopToBubbleConstraint.isActive = false
+        threadReplyButton.isHidden = true
+        editedLabel.isHidden = true
+        
+        // Reset reactions positioning constraints
+        reactionsLeadingConstraint.isActive = false
+        reactionsTrailingConstraint.isActive = false
+        reactionsLeadingToImageConstraint?.isActive = false
+        reactionsTrailingToImageConstraint?.isActive = false
+        // Remove all centerY constraints
+        reactionsContainer.constraints.forEach { constraint in
+            if constraint.firstAttribute == .centerY {
+                constraint.isActive = false
+            }
+        }
+        
+        // Reset media tracking
+        loadedMediaId = nil
+        
+        // Reset bottom constraints - deactivate all, then activate default
+        bubbleBottomConstraint.isActive = false
+        reactionsBottomConstraint.isActive = false
+        replyButtonBottomConstraint.isActive = false
+        bubbleBottomConstraint.isActive = true // Default state
+        
+        // Reset visibility
+        bubbleView.isHidden = false
+        mediaImageView.isHidden = true
+        fileContainerView.isHidden = true
+        messageLabel.isHidden = false
+        loadedMediaId = nil
+        
+        // Reset image
+        mediaImageView.image = nil
+        
+        // Reset message
+        message = nil
+        
+        // Reset text
+        messageLabel.text = nil
     }
 }

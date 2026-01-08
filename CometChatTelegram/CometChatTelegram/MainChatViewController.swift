@@ -16,11 +16,15 @@ class MainChatViewController: UIViewController,
     
     private let tableView = UITableView()
     private let messageInputContainer = UIView()
-    private let messageTextField = UITextField()
+    private let messageTextView = UITextView()
+    private let mediaButton = UIButton(type: .system)
     private let sendButton = UIButton(type: .system)
+    private var inputContainerHeightConstraint: NSLayoutConstraint!
     
-    private let receiverUid: String
+    private let receiverUid: String?
+    public let receiverGuid: String?
     private let receiverName: String
+    public let receiverType: CometChat.ReceiverType
     private let listenerId: String
     
     private var messages: [BaseMessage] = []
@@ -37,10 +41,23 @@ class MainChatViewController: UIViewController,
     
     // MARK: - Init
     
+    // Init for user chat
     init(receiverUid: String, receiverName: String) {
         self.receiverUid = receiverUid
+        self.receiverGuid = nil
         self.receiverName = receiverName
-        self.listenerId = "chat-\(receiverUid)"
+        self.receiverType = .user
+        self.listenerId = "chat-user-\(receiverUid)"
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    // Init for group chat
+    init(receiverGuid: String, receiverName: String) {
+        self.receiverUid = nil
+        self.receiverGuid = receiverGuid
+        self.receiverName = receiverName
+        self.receiverType = .group
+        self.listenerId = "chat-group-\(receiverGuid)"
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -59,10 +76,16 @@ class MainChatViewController: UIViewController,
         nameLabel.text = receiverName
         nameLabel.font = .boldSystemFont(ofSize: 17)
         
+        // Show status for users, member count for groups
         let statusLabel = UILabel()
+        if receiverType == .user {
         statusLabel.text = "online"
-        statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textColor = .systemGreen
+        } else {
+            statusLabel.text = "Group"
+            statusLabel.textColor = .secondaryLabel
+        }
+        statusLabel.font = .systemFont(ofSize: 12)
         
         let stack = UIStackView(arrangedSubviews: [nameLabel, statusLabel])
         stack.axis = .vertical
@@ -77,11 +100,15 @@ class MainChatViewController: UIViewController,
         ])
         
         navigationItem.titleView = titleView
+        // Estimated height for better performance - average of text/media/file messages
         tableView.estimatedRowHeight = 100
         tableView.rowHeight = UITableView.automaticDimension
+        tableView.separatorStyle = .none
+        tableView.contentInsetAdjustmentBehavior = .never
         setupInputBar()
         setupTableView()
         setupEmptyState()
+        setupGroupInfoButton() // Add info button for groups
         fetchMessageHistory()
         
         let tap = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard))
@@ -102,26 +129,78 @@ class MainChatViewController: UIViewController,
         CometChat.addMessageListener(listenerId, self)
     }
     
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Update text view height when view layout changes
+        if !messageTextView.text.isEmpty {
+            updateInputContainerHeight()
+        }
+    }
+    
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         CometChat.removeMessageListener(listenerId)
     }
     
+    // MARK: - Helper Methods
+    
+    private func isMessageForThisConversation(_ message: BaseMessage) -> Bool {
+        if receiverType == .user {
+            // For user chat, check if receiverUid matches or sender is the receiver
+            return (message.receiverUid == receiverUid) || (message.sender?.uid == receiverUid)
+        } else {
+            // For group chat, check if receiver is a Group with matching GUID
+            if let group = message.receiver as? Group {
+                return group.guid == receiverGuid
+            }
+            // Fallback: check receiverUid (some SDK versions use this for groups)
+            return message.receiverUid == receiverGuid || message.receiverUid.isEmpty
+        }
+    }
+    
+    private func createTextMessage(text: String) -> TextMessage {
+        if let uid = receiverUid {
+            return TextMessage(receiverUid: uid, text: text, receiverType: .user)
+        } else if let guid = receiverGuid {
+            return TextMessage(receiverUid: guid, text: text, receiverType: .group)
+        } else {
+            fatalError("No receiver UID or GUID available")
+        }
+    }
+    
+    private func createMediaMessage(fileURL: String, messageType: CometChat.MessageType) -> MediaMessage {
+        if let uid = receiverUid {
+            return MediaMessage(receiverUid: uid, fileurl: fileURL, messageType: messageType, receiverType: .user)
+        } else if let guid = receiverGuid {
+            return MediaMessage(receiverUid: guid, fileurl: fileURL, messageType: messageType, receiverType: .group)
+        } else {
+            fatalError("No receiver UID or GUID available")
+        }
+    }
+    
     // MARK: - Fetch History
     
     private func fetchMessageHistory() {
-        
         let builder = MessagesRequest.MessageRequestBuilder()
-            .set(uid: receiverUid)
             .set(limit: 50)
             .has(reactions: true)
             .hideReplies(hide: true)
-            .hideDeletedMessages(hide: true) // Don't fetch deleted messages from server
+            .hideDeletedMessages(hide: true)
+        
+        // Set receiver based on type
+        if let uid = receiverUid {
+            builder.set(uid: uid)
+        } else if let guid = receiverGuid {
+            builder.set(guid: guid)
+        } else {
+            print("❌ [DEBUG] No receiver UID or GUID available")
+            return
+        }
         
         messagesRequest = builder.build()
         
-        print("🔍 [DEBUG] Fetching messages for chat with receiverUid: \(receiverUid)")
-        print("🔍 [DEBUG] Request settings: hideDeletedMessages=true, limit=50, hideReplies=true")
+        let receiverInfo = receiverUid != nil ? "receiverUid: \(receiverUid!)" : "receiverGuid: \(receiverGuid!)"
+        print("🔍 [DEBUG] Fetching messages for \(receiverType == .user ? "user" : "group") chat with \(receiverInfo)")
         
         messagesRequest?.fetchPrevious(
             onSuccess: { [weak self] (messages: [BaseMessage]?) in
@@ -380,33 +459,97 @@ class MainChatViewController: UIViewController,
             equalTo: view.safeAreaLayoutGuide.bottomAnchor
         )
         
+        // Dynamic height constraint (minimum 50, will grow with text)
+        inputContainerHeightConstraint = messageInputContainer.heightAnchor.constraint(equalToConstant: 50)
+        
         NSLayoutConstraint.activate([
             messageInputContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             messageInputContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bottomConstraint,
-            messageInputContainer.heightAnchor.constraint(equalToConstant: 50)
+            inputContainerHeightConstraint
         ])
         
-        messageTextField.translatesAutoresizingMaskIntoConstraints = false
-        messageTextField.placeholder = "Message"
-        messageTextField.borderStyle = .roundedRect
-        messageInputContainer.addSubview(messageTextField)
+        // Media button (left side) - optimized for quick response
+        mediaButton.translatesAutoresizingMaskIntoConstraints = false
+        mediaButton.setImage(UIImage(systemName: "paperclip"), for: .normal)
+        mediaButton.tintColor = .systemBlue
+        mediaButton.addTarget(self, action: #selector(mediaButtonTapped), for: .touchUpInside)
+        // Optimize for immediate response
+        mediaButton.isExclusiveTouch = true
+        mediaButton.adjustsImageWhenHighlighted = false
+        messageInputContainer.addSubview(mediaButton)
         
+        // Text view (multi-line, fixed width, dynamic height) - optimized for quick response
+        messageTextView.translatesAutoresizingMaskIntoConstraints = false
+        messageTextView.font = .systemFont(ofSize: 16)
+        messageTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        messageTextView.textContainer.lineFragmentPadding = 0
+        messageTextView.layer.cornerRadius = 18
+        messageTextView.layer.borderWidth = 1
+        messageTextView.layer.borderColor = UIColor.separator.cgColor
+        messageTextView.backgroundColor = .systemBackground
+        messageTextView.delegate = self
+        messageTextView.isScrollEnabled = false // Let it grow instead of scroll
+        // Optimize for immediate response
+        messageTextView.delaysContentTouches = false
+        messageInputContainer.addSubview(messageTextView)
+        
+        // Placeholder label for text view
+        let placeholderLabel = UILabel()
+        placeholderLabel.text = "Start the conversation"
+        placeholderLabel.font = .systemFont(ofSize: 16)
+        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageInputContainer.addSubview(placeholderLabel)
+        
+        // Send button - optimized for quick response
         sendButton.translatesAutoresizingMaskIntoConstraints = false
         sendButton.setTitle("Send", for: .normal)
         sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
+        sendButton.isExclusiveTouch = true
         messageInputContainer.addSubview(sendButton)
         
         NSLayoutConstraint.activate([
-            messageTextField.leadingAnchor.constraint(equalTo: messageInputContainer.leadingAnchor, constant: 12),
-            messageTextField.centerYAnchor.constraint(equalTo: messageInputContainer.centerYAnchor),
-            messageTextField.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
+            // Media button - center vertically to stay visible when container grows
+            mediaButton.leadingAnchor.constraint(equalTo: messageInputContainer.leadingAnchor, constant: 12),
+            mediaButton.centerYAnchor.constraint(equalTo: messageInputContainer.centerYAnchor),
+            mediaButton.widthAnchor.constraint(equalToConstant: 30),
+            mediaButton.heightAnchor.constraint(equalToConstant: 30),
             
+            // Text view - fixed width, dynamic height
+            messageTextView.leadingAnchor.constraint(equalTo: mediaButton.trailingAnchor, constant: 8),
+            messageTextView.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
+            messageTextView.topAnchor.constraint(equalTo: messageInputContainer.topAnchor, constant: 8),
+            messageTextView.bottomAnchor.constraint(equalTo: messageInputContainer.bottomAnchor, constant: -8),
+            messageTextView.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            messageTextView.heightAnchor.constraint(lessThanOrEqualToConstant: 120), // Max height before scrolling
+            
+            // Placeholder label
+            placeholderLabel.leadingAnchor.constraint(equalTo: messageTextView.leadingAnchor, constant: 12),
+            placeholderLabel.topAnchor.constraint(equalTo: messageTextView.topAnchor, constant: 8),
+            
+            // Send button - center vertically to stay visible when container grows
             sendButton.trailingAnchor.constraint(equalTo: messageInputContainer.trailingAnchor, constant: -12),
-            sendButton.centerYAnchor.constraint(equalTo: messageInputContainer.centerYAnchor)
+            sendButton.centerYAnchor.constraint(equalTo: messageInputContainer.centerYAnchor),
+            sendButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 50),
+            sendButton.heightAnchor.constraint(equalToConstant: 30)
         ])
         
+        // Store placeholder label reference for showing/hiding
+        objc_setAssociatedObject(self, &AssociatedKeys.placeholderLabel, placeholderLabel, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        
         setupKeyboardHandling()
+    }
+    
+    // Associated object key for placeholder label
+    private struct AssociatedKeys {
+        static var placeholderLabel = "placeholderLabel"
+    }
+    
+    private var placeholderLabel: UILabel? {
+        get {
+            return objc_getAssociatedObject(self, &AssociatedKeys.placeholderLabel) as? UILabel
+        }
     }
     
     private func setupKeyboardHandling() {
@@ -439,53 +582,74 @@ class MainChatViewController: UIViewController,
     // MARK: - Actions
     
     @objc private func sendTapped() {
-        guard let text = messageTextField.text, !text.isEmpty else { return }
+        guard let text = messageTextView.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         
         // Check if we're editing a message
         if let messageToEdit = messageBeingEdited {
-            // OPTIMISTIC UPDATE: Update UI immediately before server responds
-            if let index = self.messages.firstIndex(where: { $0.id == messageToEdit.id }) {
-                // Create updated message with new text immediately
-                let optimisticMessage = TextMessage(receiverUid: receiverUid, text: text, receiverType: .user)
-                optimisticMessage.id = messageToEdit.id
-                optimisticMessage.sentAt = messageToEdit.sentAt
-                optimisticMessage.sender = messageToEdit.sender
-                optimisticMessage.reactions = messageToEdit.reactions
-                
-                // Update immediately in UI
-                self.messages[index] = optimisticMessage
-                self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
-                
-                // Clear editing state immediately
+            // Store the original message index for potential revert
+            guard let originalIndex = self.messages.firstIndex(where: { $0.id == messageToEdit.id }) else {
+                // Message not found, clear editing state
                 self.messageBeingEdited = nil
-                self.messageTextField.text = nil
+                self.resetTextViewToOriginalState()
+                return
             }
             
-            // Edit existing message (Telegram behavior - replace old message with new text)
-            let editedMessage = TextMessage(receiverUid: receiverUid, text: text, receiverType: .user)
+            // Create the message object for editing (as per CometChat SDK requirements)
+            let editedMessage = createTextMessage(text: text)
             editedMessage.id = messageToEdit.id
             
-            CometChat.edit(message: editedMessage, onSuccess: { [weak self] editedMessage in
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    
-                    // Update message in array with server response (may have additional metadata)
-                    if let index = self.messages.firstIndex(where: { $0.id == messageToEdit.id }) {
-                        self.messages[index] = editedMessage
-                        self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
-                    }
+            // OPTIMISTIC UPDATE: Update UI immediately before server responds
+            // Create updated message preserving all original properties
+            if let originalTextMessage = messageToEdit as? TextMessage {
+                // Copy all properties from original message
+                let optimisticMessage = createTextMessage(text: text)
+                optimisticMessage.id = originalTextMessage.id
+                optimisticMessage.sentAt = originalTextMessage.sentAt
+                optimisticMessage.sender = originalTextMessage.sender
+                optimisticMessage.reactions = originalTextMessage.reactions
+                optimisticMessage.conversationId = originalTextMessage.conversationId
+                optimisticMessage.receiver = originalTextMessage.receiver
+                optimisticMessage.receiverType = originalTextMessage.receiverType
+                optimisticMessage.parentMessageId = originalTextMessage.parentMessageId
+                optimisticMessage.rawMessage = originalTextMessage.rawMessage
+                // Set editedAt to current time for optimistic update
+                optimisticMessage.editedAt = Double(Int(Date().timeIntervalSince1970))
+                optimisticMessage.editedBy = CometChat.getLoggedInUser()?.uid ?? ""
+                
+                // Update immediately in UI
+                self.messages[originalIndex] = optimisticMessage
+                self.tableView.reloadRows(at: [IndexPath(row: originalIndex, section: 0)], with: .none)
+            }
+            
+            // Clear editing state immediately
+            self.messageBeingEdited = nil
+            self.resetTextViewToOriginalState()
+            
+            // Edit message on server
+            CometChat.edit(message: editedMessage, onSuccess: { [weak self] serverEditedMessage in
+                guard let self = self else { return }
+                
+                print("✅ [DEBUG] Message edited successfully on server. ID=\(serverEditedMessage.id), editedAt=\(serverEditedMessage.editedAt)")
+                
+                // Immediately refetch the message from server to get complete updated data
+                if let index = self.messages.firstIndex(where: { $0.id == messageToEdit.id }) {
+                    // Refetch the message to ensure we have all latest data from server
+                    self.refetchMessage(at: index, messageId: messageToEdit.id)
                 }
             }, onError: { [weak self] error in
-                print("Edit failed: \(error.errorDescription)")
+                print("❌ [DEBUG] Edit failed: \(error.errorDescription)")
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    // Revert optimistic update on error
+                    // Revert optimistic update on error - restore original message
                     if let index = self.messages.firstIndex(where: { $0.id == messageToEdit.id }) {
                         self.messages[index] = messageToEdit
                         self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
                     }
-                    // Clear editing state on error
-                    self.messageBeingEdited = nil
+                    // Restore editing state so user can try again
+                    self.messageBeingEdited = messageToEdit
+                    self.messageTextView.text = text
+                    self.updatePlaceholderVisibility()
+                    self.updateInputContainerHeight()
                     let alert = UIAlertController(title: "Error", message: "Failed to edit message: \(error.errorDescription)", preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: "OK", style: .default))
                     self.present(alert, animated: true)
@@ -493,31 +657,28 @@ class MainChatViewController: UIViewController,
             })
         } else {
             // Send new message
-            let textMessage = TextMessage(
-                receiverUid: receiverUid,
-                text: text,
-                receiverType: .user
-            )
-            
-            CometChat.sendTextMessage(
-                message: textMessage,
-                onSuccess: { [weak self] message in
-                    guard let self = self else { return }
-                    
-                    DispatchQueue.main.async {
-                        self.messages.append(message)
+            let textMessage = createTextMessage(text: text)
+        
+        CometChat.sendTextMessage(
+            message: textMessage,
+            onSuccess: { [weak self] message in
+                guard let self = self else { return }
+                
+                DispatchQueue.main.async {
+                    self.messages.append(message)
                         self.updateEmptyStateVisibility()
-                        self.tableView.reloadData()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            self.scrollToBottom()
-                        }
-                        self.messageTextField.text = nil
+                    self.tableView.reloadData()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        self.scrollToBottom()
                     }
-                },
-                onError: { error in
-                    print("Sending failed: \(error?.errorDescription ?? "")")
+                        self.resetTextViewToOriginalState()
+                        self.updatePlaceholderVisibility()
                 }
-            )
+            },
+            onError: { error in
+                print("Sending failed: \(error?.errorDescription ?? "")")
+            }
+        )
         }
     }
     
@@ -535,6 +696,51 @@ class MainChatViewController: UIViewController,
     
     @objc private func dismissKeyboard() {
         view.endEditing(true)
+    }
+    
+    // MARK: - Media Handling
+    private func handleMediaTap(message: BaseMessage) {
+        guard let mediaMessage = message as? MediaMessage,
+              let attachment = mediaMessage.attachment else { return }
+        
+        let messageType = mediaMessage.messageType
+        
+        if messageType == .image {
+            // Show image in full screen
+            let imageUrl = attachment.fileUrl
+            if !imageUrl.isEmpty, let url = URL(string: imageUrl) {
+                showImagePreview(url: url)
+            } else if let filePath = mediaMessage.filePath, !filePath.isEmpty, let url = URL(string: filePath) {
+                showImagePreview(url: url)
+            }
+        } else if messageType == .file {
+            // Open file or show preview
+            let fileUrl = attachment.fileUrl
+            if !fileUrl.isEmpty, let url = URL(string: fileUrl) {
+                openFile(url: url, fileName: attachment.fileName)
+            }
+        }
+    }
+    
+    private func showImagePreview(url: URL) {
+        let previewVC = ImagePreviewViewController(imageURL: url)
+        let nav = UINavigationController(rootViewController: previewVC)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
+    }
+    
+    private func openFile(url: URL, fileName: String) {
+        // Open file with system share sheet or document viewer
+        let activityVC = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        
+        // For iPad
+        if let popover = activityVC.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        
+        present(activityVC, animated: true)
     }
     
     // MARK: - UITableViewDataSource
@@ -557,18 +763,43 @@ class MainChatViewController: UIViewController,
         let replyCount = replyCounts[message.id] ?? 0
         
         cell.configure(message: message, isOutgoing: isOutgoing, replyCount: replyCount)
+        
+        // Set up media tap handler
+        cell.onMediaTap = { [weak self] message in
+            self?.handleMediaTap(message: message)
+        }
         cell.onLongPress = { [weak self] message in
+            // Dismiss keyboard immediately if open
+            self?.view.endEditing(true)
+            // Show actions immediately
             self?.showMessageActions(for: message)
         }
         cell.onReplyCountTap = { [weak self] message in
-            self?.replyInThread(message: message)
+            // Thread reply functionality removed
         }
         cell.onReactionTap = { [weak self] message in
+            // Dismiss keyboard immediately if open
+            self?.view.endEditing(true)
+            // Show reaction sheet immediately
             self?.showReactionRemoveSheet(for: message)
         }
-        return cell
-    }
-    
+        cell.onThreadReplyTap = { [weak self] message in
+            // Thread reply functionality removed
+        }
+        
+        // Update cell height when image loads (for precise sizing like Instagram)
+        cell.onImageLoaded = { [weak self, weak tableView] in
+            guard let self = self, let tableView = tableView else { return }
+            // Update the specific cell's height
+            DispatchQueue.main.async {
+                tableView.beginUpdates()
+                tableView.endUpdates()
+            }
+        }
+        
+            return cell
+        }
+        
     func tableView(_ tableView: UITableView, shouldShowMenuForRowAt indexPath: IndexPath) -> Bool {
         return false // We handle long press manually
     }
@@ -580,6 +811,7 @@ class MainChatViewController: UIViewController,
     
     private var menuView: MessageActionMenuView?
     private var messageCell: MessageBubbleCell?
+    private var fadedCells: [UITableViewCell: CGFloat] = [:] // Store original alphas
     
     private func showReactionRemoveSheet(for message: BaseMessage) {
         currentReactionMessage = message
@@ -598,9 +830,16 @@ class MainChatViewController: UIViewController,
         
         currentActionMessage = message
         
+        // Determine if this is a media/file message
+        let isMediaOrFile = message is MediaMessage
+        
         let menuView = MessageActionMenuView()
         menuView.delegate = self
-        menuView.configure(isMyMessage: true)
+        // Configure menu based on message type
+        menuView.configure(isMyMessage: true, isMediaOrFile: isMediaOrFile)
+        menuView.onDismiss = { [weak self] in
+            self?.restoreFadedMessages()
+        }
         self.menuView = menuView
         
         // Get the cell frame for positioning
@@ -624,27 +863,70 @@ class MainChatViewController: UIViewController,
                 self.tableView.layoutIfNeeded()
                 cell.layoutIfNeeded()
                 cell.bubbleView.layoutIfNeeded()
+                cell.mediaImageView.layoutIfNeeded()
                 
-                // Get the bubble frame in view coordinates
-                let bubbleFrameInView = cell.bubbleView.convert(cell.bubbleView.bounds, to: self.view)
+                // Get the frame in view coordinates - use mediaImageView for images, bubbleView for others
+                let messageFrameInView: CGRect
+                if let mediaMessage = message as? MediaMessage, mediaMessage.messageType == .image {
+                    // For images, use mediaImageView frame
+                    messageFrameInView = cell.mediaImageView.convert(cell.mediaImageView.bounds, to: self.view)
+                } else {
+                    // For text and file messages, use bubbleView frame
+                    messageFrameInView = cell.bubbleView.convert(cell.bubbleView.bounds, to: self.view)
+                }
                 
                 // Validate the frame
-                guard bubbleFrameInView.width > 0 && bubbleFrameInView.height > 0,
-                      bubbleFrameInView.minX >= 0,
-                      bubbleFrameInView.minY >= 0 else {
+                guard messageFrameInView.width > 0 && messageFrameInView.height > 0,
+                      messageFrameInView.minX >= 0,
+                      messageFrameInView.minY >= 0 else {
                     return
                 }
                 
-                // Show menu with bubble frame, background dimming, and message animation
-                menuView.show(in: self.view, aboveMessageFrame: bubbleFrameInView, isOutgoing: true, messageCell: cell, inputContainer: self.messageInputContainer, message: message)
+                // Highlight the message cell to show which message is selected
+                cell.highlightMessage()
+                
+                // Fade out all other messages to focus on the selected one
+                self.fadeOutOtherMessages(except: indexPath)
+                
+                // Show menu with message frame, background dimming, and message animation
+                menuView.show(in: self.view, aboveMessageFrame: messageFrameInView, isOutgoing: true, messageCell: cell, inputContainer: self.messageInputContainer, message: message)
             }
         }
     }
     
-    private func replyInThread(message: BaseMessage) {
-        let threadVC = ThreadViewController(parentMessage: message, receiverUid: receiverUid, receiverName: receiverName)
-        navigationController?.pushViewController(threadVC, animated: true)
+    private func fadeOutOtherMessages(except selectedIndexPath: IndexPath) {
+        // Fade out all visible cells except the selected one
+        guard let visibleIndexPaths = tableView.indexPathsForVisibleRows else { return }
+        
+        fadedCells.removeAll()
+        
+        for indexPath in visibleIndexPaths {
+            if let cell = tableView.cellForRow(at: indexPath) {
+                if indexPath == selectedIndexPath {
+                    // Ensure selected cell stays at full opacity
+                    cell.alpha = 1.0
+                } else {
+                    // Store original alpha
+                    fadedCells[cell] = cell.alpha
+                    // Fade out more aggressively for better contrast
+                    UIView.animate(withDuration: 0.3) {
+                        cell.alpha = 0.15
+                    }
+                }
+            }
+        }
     }
+    
+    private func restoreFadedMessages() {
+        // Restore all faded cells to full opacity
+        UIView.animate(withDuration: 0.3) {
+            for (cell, originalAlpha) in self.fadedCells {
+                cell.alpha = originalAlpha
+            }
+        }
+        fadedCells.removeAll()
+    }
+    
     
     private func shareMessage(message: BaseMessage) {
         var textToShare = ""
@@ -676,10 +958,11 @@ class MainChatViewController: UIViewController,
     }
     
     private func editMessage(message: TextMessage) {
-        // Put message text in text field for editing (Telegram behavior)
+        // Put message text in text view for editing (Telegram behavior)
         messageBeingEdited = message
-        messageTextField.text = message.text
-        messageTextField.becomeFirstResponder()
+        messageTextView.text = message.text
+        messageTextView.becomeFirstResponder()
+        updatePlaceholderVisibility()
         
         // Update send button to show "Save" or keep "Send" - user will edit and send
         // The sendTapped method will handle editing when messageBeingEdited is set
@@ -724,6 +1007,7 @@ class MainChatViewController: UIViewController,
             let uniqueReactions = Set(reactionCounts.map { $0.reaction })
             
             // Remove all reactions before deleting the message
+            // Note: If reactions don't exist or message is already deleted, errors are ignored
             if !uniqueReactions.isEmpty {
                 let dispatchGroup = DispatchGroup()
                 
@@ -732,12 +1016,15 @@ class MainChatViewController: UIViewController,
                     CometChat.removeReaction(messageId: message.id, reaction: emoji, onSuccess: { _ in
                         dispatchGroup.leave()
                     }, onError: { error in
-                        print("Failed to remove reaction \(emoji): \(error?.errorDescription ?? "")")
+                        // Ignore errors - reaction might already be removed or message might be deleted
+                        // This is expected and not a critical error
+                        print("⚠️ [DEBUG] Reaction removal warning (non-critical): \(emoji) - \(error?.errorDescription ?? "unknown error")")
                         dispatchGroup.leave()
                     })
                 }
                 
-                // After all reactions are removed, delete the message
+                // After all reactions are removed (or attempted), delete the message
+                // Don't wait for all reactions to succeed - proceed with deletion even if some fail
                 dispatchGroup.notify(queue: .main) {
                     self.performMessageDeletion(messageId: message.id)
                 }
@@ -796,13 +1083,34 @@ class MainChatViewController: UIViewController,
                 print("🗑️ [DEBUG] Added message ID(s) to deletedMessageIds set. Total deleted: \(self?.deletedMessageIds.count ?? 0)")
                 
                 if let index = self?.messages.firstIndex(where: { $0.id == messageId }) {
-                    print("🗑️ [DEBUG] Removing message from local array at index \(index)")
-                    self?.messages.remove(at: index)
-                    self?.updateEmptyStateVisibility()
-                    self?.tableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .fade)
-                    print("🗑️ [DEBUG] Message removed from UI. Remaining messages: \(self?.messages.count ?? 0)")
+                    let indexPath = IndexPath(row: index, section: 0)
+                    
+                    // Perform removal after animation completes
+                    let performRemoval: () -> Void = { [weak self] in
+                        guard let self = self else { return }
+                        print("🗑️ [DEBUG] Removing message from local array at index \(index)")
+                        self.messages.remove(at: index)
+                        self.updateEmptyStateVisibility()
+                        self.tableView.deleteRows(at: [indexPath], with: .none)
+                        print("🗑️ [DEBUG] Message removed from UI. Remaining messages: \(self.messages.count)")
+                        
+                        // Refetch messages from server to ensure UI is in sync
+                        print("🔄 [DEBUG] Refetching messages after deletion to sync with server")
+                        self.fetchMessageHistory()
+                    }
+                    
+                    // If cell is visible, play delete animation; otherwise remove immediately
+                    if let cell = self?.tableView.cellForRow(at: indexPath) as? MessageBubbleCell {
+                        cell.playDeleteAnimation {
+                            performRemoval()
+                        }
+                    } else {
+                        performRemoval()
+                    }
                 } else {
                     print("⚠️ [DEBUG] Message ID=\(messageId) not found in local array after deletion")
+                    // Still refetch to stay in sync
+                    self?.fetchMessageHistory()
                 }
             }
         }, onError: { error in
@@ -819,10 +1127,7 @@ class MainChatViewController: UIViewController,
     // MARK: - CometChatMessageDelegate
     
     func onTextMessageReceived(textMessage: TextMessage) {
-        guard
-            textMessage.receiverUid == receiverUid ||
-                textMessage.sender?.uid == receiverUid
-        else { return }
+        guard isMessageForThisConversation(textMessage) else { return }
         
         // If it's a threaded message, update the reply count for the parent
         if textMessage.parentMessageId > 0 {
@@ -860,9 +1165,14 @@ class MainChatViewController: UIViewController,
     
     func onMessageEdited(message: BaseMessage) {
         DispatchQueue.main.async {
+            // Update the message in the array when we receive the edit event
             if let index = self.messages.firstIndex(where: { $0.id == message.id }) {
+                // Replace with the edited message from server (has editedAt, editedBy fields)
                 self.messages[index] = message
                 self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+                print("✅ [DEBUG] onMessageEdited delegate: Updated message ID=\(message.id) in UI")
+            } else {
+                print("⚠️ [DEBUG] onMessageEdited delegate: Message ID=\(message.id) not found in messages array")
             }
         }
     }
@@ -883,22 +1193,6 @@ class MainChatViewController: UIViewController,
         } else {
             messageType = "BaseMessage"
             print("🗑️ [DEBUG] onMessageDeleted delegate called: ID=\(message.id), Type=\(messageType), deletedAt=\(message.deletedAt)")
-        }
-        
-        DispatchQueue.main.async {
-            // Add to local deleted set
-            self.deletedMessageIds.insert(message.id)
-            print("🗑️ [DEBUG] Added message ID=\(message.id) to deletedMessageIds set via delegate. Total deleted: \(self.deletedMessageIds.count)")
-            
-            if let index = self.messages.firstIndex(where: { $0.id == message.id }) {
-                print("🗑️ [DEBUG] Removing deleted message from UI at index \(index)")
-                self.messages.remove(at: index)
-                self.updateEmptyStateVisibility()
-                self.tableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .fade)
-                print("🗑️ [DEBUG] Message removed from UI. Remaining messages: \(self.messages.count)")
-            } else {
-                print("⚠️ [DEBUG] Deleted message ID=\(message.id) not found in local messages array")
-            }
         }
     }
     
@@ -934,12 +1228,22 @@ class MainChatViewController: UIViewController,
         }
     }
     
-    private func refetchMessage(at index: Int, messageId: Int) {
-        // Create a new request to fetch this specific message with reactions
+    public func refetchMessage(at index: Int, messageId: Int) {
+        // Create a new request to fetch recent messages including the one we need
+        // Fetch more messages to increase chance of finding the edited message
         let builder = MessagesRequest.MessageRequestBuilder()
-            .set(uid: receiverUid)
-            .set(limit: 1)
+            .set(limit: 50)
             .has(reactions: true)
+            .hideDeletedMessages(hide: true)
+        
+        // Set receiver based on type
+        if let uid = receiverUid {
+            builder.set(uid: uid)
+        } else if let guid = receiverGuid {
+            builder.set(guid: guid)
+        } else {
+            return
+        }
         
         let request = builder.build()
         
@@ -948,7 +1252,8 @@ class MainChatViewController: UIViewController,
             guard let self = self,
                   let messages = messages,
                   let updatedMessage = messages.first(where: { $0.id == messageId }) else {
-                // If we can't find it, just reload the cell
+                // If we can't find it, the optimistic update should be sufficient
+                print("⚠️ [DEBUG] Could not refetch edited message ID=\(messageId) from server, using optimistic update")
                 DispatchQueue.main.async {
                     if index < self?.messages.count ?? 0 {
                         self?.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
@@ -959,12 +1264,15 @@ class MainChatViewController: UIViewController,
             
             DispatchQueue.main.async {
                 if index < self.messages.count {
+                    // Update with the fresh message from server (has all metadata including editedAt, editedBy)
                     self.messages[index] = updatedMessage
                     self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+                    print("✅ [DEBUG] Successfully refetched edited message ID=\(messageId) from server. editedAt=\(updatedMessage.editedAt)")
                 }
             }
         }, onError: { [weak self] error in
-            // If refetch fails, just reload the cell
+            // If refetch fails, the optimistic update should still be visible
+            print("⚠️ [DEBUG] Failed to refetch edited message ID=\(messageId): \(error?.errorDescription ?? "unknown error")")
             DispatchQueue.main.async {
                 if let self = self, index < self.messages.count {
                     self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
@@ -976,10 +1284,7 @@ class MainChatViewController: UIViewController,
     func onMediaMessageReceived(mediaMessage: MediaMessage) {
         print("📥 [DEBUG] onMediaMessageReceived: ID=\(mediaMessage.id), MediaURL=\(mediaMessage.attachment?.fileUrl ?? "no URL"), deletedAt=\(mediaMessage.deletedAt), parentMessageId=\(mediaMessage.parentMessageId)")
         
-        guard
-            mediaMessage.receiverUid == receiverUid ||
-                mediaMessage.sender?.uid == receiverUid
-        else {
+        guard isMessageForThisConversation(mediaMessage) else {
             print("⚠️ [DEBUG] Media message filtered out: wrong receiver/sender")
             return
         }
@@ -1013,10 +1318,7 @@ class MainChatViewController: UIViewController,
     }
     
     func onCustomMessageReceived(customMessage: CustomMessage) {
-        guard
-            customMessage.receiverUid == receiverUid ||
-                customMessage.sender?.uid == receiverUid
-        else { return }
+        guard isMessageForThisConversation(customMessage) else { return }
         
         // Don't show threaded messages in main conversation
         guard customMessage.parentMessageId == 0 else { return }
@@ -1064,11 +1366,6 @@ extension MainChatViewController: UIGestureRecognizerDelegate {
 }
 
 extension MainChatViewController: MessageActionMenuDelegate {
-    
-    func didSelectReplyInThread() {
-        guard let message = currentActionMessage else { return }
-        replyInThread(message: message)
-    }
     
     func didSelectShare() {
         guard let message = currentActionMessage else { return }
@@ -1129,7 +1426,9 @@ extension MainChatViewController: MessageActionMenuDelegate {
                     self?.updateMessageInArray(updatedMessage)
                 }
             }, onError: { error in
-                print("Failed to remove reaction: \(error?.errorDescription ?? "")")
+                // Ignore errors - reaction might already be removed or message might be deleted
+                // This is expected and not a critical error
+                print("⚠️ [DEBUG] Reaction removal warning (non-critical): \(emoji) - \(error?.errorDescription ?? "unknown error")")
             })
         } else {
             // For 1-on-1 chats: Remove existing reaction before adding new one (only one reaction per message)
@@ -1148,7 +1447,10 @@ extension MainChatViewController: MessageActionMenuDelegate {
                             self?.updateMessageInArray(updatedMessage)
                         }
                         dispatchGroup.leave()
-                    }, onError: { _ in
+                    }, onError: { error in
+                        // Ignore errors - reaction might already be removed or message might be deleted
+                        // This is expected and not a critical error
+                        print("⚠️ [DEBUG] Reaction removal warning (non-critical): \(existingEmoji) - \(error?.errorDescription ?? "unknown error")")
                         dispatchGroup.leave()
                     })
                 }
@@ -1199,8 +1501,190 @@ extension MainChatViewController: ReactionRemoveDelegate {
                 self?.updateMessageInArray(updatedMessage)
             }
         }, onError: { error in
-            print("Failed to remove reaction: \(error?.errorDescription ?? "")")
+            // Ignore errors - reaction might already be removed or message might be deleted
+            // This is expected and not a critical error
+            print("⚠️ [DEBUG] Reaction removal warning (non-critical): \(emoji) - \(error?.errorDescription ?? "unknown error")")
         })
+    }
+}
+
+extension MainChatViewController: UITextViewDelegate {
+    func textViewDidChange(_ textView: UITextView) {
+        // Update immediately without delay for responsiveness
+        updatePlaceholderVisibility()
+        // Use async to avoid blocking UI during typing
+        DispatchQueue.main.async { [weak self] in
+            self?.updateInputContainerHeight()
+        }
+    }
+    
+    func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
+        // Ensure immediate response when tapping text view
+        return true
+    }
+}
+
+// MARK: - Text View Helper Methods
+extension MainChatViewController {
+    func updatePlaceholderVisibility() {
+        placeholderLabel?.isHidden = !messageTextView.text.isEmpty
+    }
+    
+    func resetTextViewToOriginalState() {
+        messageTextView.text = nil
+        messageTextView.isScrollEnabled = false
+        updatePlaceholderVisibility()
+        
+        // Reset height to original (50pt container = 34pt text view + 16pt padding)
+        inputContainerHeightConstraint.constant = 50
+        
+        // Update immediately for quick response
+        view.layoutIfNeeded()
+    }
+    
+    func updateInputContainerHeight() {
+        // Calculate available width for text view
+        // Account for: media button (30) + leading (12) + spacing (8) + send button (50) + trailing (12) + spacing (8)
+        let mediaButtonWidth: CGFloat = 30 + 12 + 8
+        let sendButtonWidth: CGFloat = 50 + 12 + 8
+        let fixedWidth = view.bounds.width - mediaButtonWidth - sendButtonWidth
+        
+        // Ensure we have a valid width
+        guard fixedWidth > 0 else { return }
+        
+        let newSize = messageTextView.sizeThatFits(CGSize(width: fixedWidth, height: .greatestFiniteMagnitude))
+        let newHeight = min(max(newSize.height, 34), 120) // Min 34, max 120
+        let containerHeight = newHeight + 16 // 8pt top + 8pt bottom padding
+        
+        inputContainerHeightConstraint.constant = containerHeight
+        
+        // Enable scrolling if content exceeds max height
+        messageTextView.isScrollEnabled = newSize.height > 120
+        
+        // Update layout immediately without animation for responsiveness
+        view.layoutIfNeeded()
+    }
+}
+
+// MARK: - Media Actions
+extension MainChatViewController {
+    @objc func mediaButtonTapped() {
+        // Dismiss keyboard immediately for quick response
+        view.endEditing(true)
+        
+        let alert = UIAlertController(title: "Send Media", message: "Choose an option", preferredStyle: .actionSheet)
+        
+        alert.addAction(UIAlertAction(title: "Photo Library", style: .default) { [weak self] _ in
+            self?.presentImagePicker(sourceType: .photoLibrary)
+        })
+        
+        alert.addAction(UIAlertAction(title: "Camera", style: .default) { [weak self] _ in
+            self?.presentImagePicker(sourceType: .camera)
+        })
+        
+        alert.addAction(UIAlertAction(title: "Document", style: .default) { [weak self] _ in
+            self?.presentDocumentPicker()
+        })
+        
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        
+        // For iPad
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = mediaButton
+            popover.sourceRect = mediaButton.bounds
+        }
+        
+        present(alert, animated: true)
+    }
+    
+    private func presentImagePicker(sourceType: UIImagePickerController.SourceType) {
+        guard UIImagePickerController.isSourceTypeAvailable(sourceType) else {
+            let alert = UIAlertController(title: "Error", message: "This source type is not available", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.delegate = self
+        picker.allowsEditing = false
+        present(picker, animated: true)
+    }
+    
+    private func presentDocumentPicker() {
+        // Use older API compatible with iOS 8.0+
+        let picker = UIDocumentPickerViewController(documentTypes: ["public.item"], in: .import)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
+    }
+    
+    func sendMediaMessage(fileURL: URL, fileType: CometChat.MessageType) {
+        let mediaMessage = createMediaMessage(fileURL: fileURL.absoluteString, messageType: fileType)
+        
+        CometChat.sendMediaMessage(
+            message: mediaMessage,
+            onSuccess: { [weak self] message in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.messages.append(message)
+                    self.tableView.reloadData()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        self.scrollToBottom()
+                    }
+                }
+            },
+            onError: { error in
+                print("Media sending failed: \(error?.errorDescription ?? "")")
+            }
+        )
+    }
+}
+
+extension MainChatViewController: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey : Any]) {
+        picker.dismiss(animated: true)
+        
+        if let image = info[.originalImage] as? UIImage {
+            // Save image to temporary file
+            if let imageData = image.jpegData(compressionQuality: 0.8) {
+                let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+                do {
+                    try imageData.write(to: tempURL)
+                    sendMediaMessage(fileURL: tempURL, fileType: .image)
+                } catch {
+                    print("Failed to save image: \(error)")
+                }
+            }
+        }
+    }
+    
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true)
+    }
+}
+
+extension MainChatViewController: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let fileURL = urls.first else { return }
+        
+        // Copy file to temporary location (UIDocumentPicker gives temporary access)
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileURL.lastPathComponent)
+        
+        do {
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                try FileManager.default.removeItem(at: tempURL)
+            }
+            try FileManager.default.copyItem(at: fileURL, to: tempURL)
+            sendMediaMessage(fileURL: tempURL, fileType: .file)
+        } catch {
+            print("Failed to copy file: \(error)")
+        }
+    }
+    
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        controller.dismiss(animated: true)
     }
 }
 

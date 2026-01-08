@@ -1,3 +1,4 @@
 ${PODS_ROOT}/Target Support Files/Pods-CometChatTelegram/Pods-CometChatTelegram-frameworks.sh
+${BUILT_PRODUCTS_DIR}/lottie-ios/Lottie.framework
 ${PODS_XCFRAMEWORKS_BUILD_DIR}/CometChatSDK/CometChatSDK.framework/CometChatSDK
 ${PODS_XCFRAMEWORKS_BUILD_DIR}/CometChatSDK/CometChatStarscream.framework/CometChatStarscream
