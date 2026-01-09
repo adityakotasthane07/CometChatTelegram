@@ -21,6 +21,11 @@ class MainChatViewController: UIViewController,
     private let sendButton = UIButton(type: .system)
     private var inputContainerHeightConstraint: NSLayoutConstraint!
     
+    // Reply preview - appears above input bar when replying
+    private let replyPreviewView = ReplyPreviewView()
+    private var replyPreviewHeightConstraint: NSLayoutConstraint!
+    private var replyPreviewBottomConstraint: NSLayoutConstraint!
+    
     private let receiverUid: String?
     public let receiverGuid: String?
     private let receiverName: String
@@ -32,6 +37,7 @@ class MainChatViewController: UIViewController,
     private var bottomConstraint: NSLayoutConstraint!
     private var replyCounts: [Int: Int] = [:] // messageId -> reply count
     private var messageBeingEdited: TextMessage? // Track message being edited
+    private var messageBeingRepliedTo: BaseMessage? // Track message being replied to
     private var deletedMessageIds: Set<Int> = [] // Track locally deleted message IDs
     
     // Empty state view
@@ -159,13 +165,22 @@ class MainChatViewController: UIViewController,
     }
     
     private func createTextMessage(text: String) -> TextMessage {
+        let textMessage: TextMessage
         if let uid = receiverUid {
-            return TextMessage(receiverUid: uid, text: text, receiverType: .user)
+            textMessage = TextMessage(receiverUid: uid, text: text, receiverType: .user)
         } else if let guid = receiverGuid {
-            return TextMessage(receiverUid: guid, text: text, receiverType: .group)
+            textMessage = TextMessage(receiverUid: guid, text: text, receiverType: .group)
         } else {
             fatalError("No receiver UID or GUID available")
         }
+        
+        // If replying to a message, set the quoted message reference
+        if let repliedToMessage = messageBeingRepliedTo {
+            textMessage.quotedMessageId = repliedToMessage.id
+            textMessage.quotedMessage = repliedToMessage
+        }
+        
+        return textMessage
     }
     
     private func createMediaMessage(fileURL: String, messageType: CometChat.MessageType) -> MediaMessage {
@@ -446,14 +461,33 @@ class MainChatViewController: UIViewController,
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: messageInputContainer.topAnchor)
+            tableView.bottomAnchor.constraint(equalTo: replyPreviewView.topAnchor)
         ])
     }
     
     private func setupInputBar() {
+        // Add messageInputContainer to view first (needed for reply preview constraint)
         messageInputContainer.translatesAutoresizingMaskIntoConstraints = false
         messageInputContainer.backgroundColor = .secondarySystemBackground
         view.addSubview(messageInputContainer)
+        
+        // Setup reply preview (appears above input bar)
+        replyPreviewView.translatesAutoresizingMaskIntoConstraints = false
+        replyPreviewView.onClose = { [weak self] in
+            self?.cancelReply()
+        }
+        view.addSubview(replyPreviewView)
+        
+        // Reply preview constraints - now both views are in the same hierarchy
+        replyPreviewHeightConstraint = replyPreviewView.heightAnchor.constraint(equalToConstant: 0)
+        replyPreviewBottomConstraint = replyPreviewView.bottomAnchor.constraint(equalTo: messageInputContainer.topAnchor)
+        
+        NSLayoutConstraint.activate([
+            replyPreviewView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            replyPreviewView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            replyPreviewBottomConstraint!,
+            replyPreviewHeightConstraint!
+        ])
         
         bottomConstraint = messageInputContainer.bottomAnchor.constraint(
             equalTo: view.safeAreaLayoutGuide.bottomAnchor
@@ -656,8 +690,15 @@ class MainChatViewController: UIViewController,
                 }
             })
         } else {
-            // Send new message
+            // Send new message (may be a reply)
             let textMessage = createTextMessage(text: text)
+            
+            // Clear reply state before sending (optimistic)
+            let wasReplying = messageBeingRepliedTo != nil
+            if wasReplying {
+                hideReplyPreview()
+                messageBeingRepliedTo = nil
+            }
         
         CometChat.sendTextMessage(
             message: textMessage,
@@ -679,6 +720,35 @@ class MainChatViewController: UIViewController,
                 print("Sending failed: \(error?.errorDescription ?? "")")
             }
         )
+        }
+    }
+    
+    /// Scrolls to a specific message in the chat
+    /// - Parameter message: The message to scroll to
+    private func scrollToMessage(_ message: BaseMessage) {
+        guard let index = messages.firstIndex(where: { $0.id == message.id }) else {
+            // Message not found - might have been deleted or not loaded yet
+            print("⚠️ [Reply] Original message not found: ID=\(message.id)")
+            return
+        }
+        
+        let indexPath = IndexPath(row: index, section: 0)
+        
+        // Scroll to message with animation
+        tableView.scrollToRow(at: indexPath, at: .middle, animated: true)
+        
+        // Highlight the message briefly (optional visual feedback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if let cell = self.tableView.cellForRow(at: indexPath) as? MessageBubbleCell {
+                // Brief highlight animation
+                UIView.animate(withDuration: 0.2, animations: {
+                    cell.bubbleView.transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
+                }) { _ in
+                    UIView.animate(withDuration: 0.2) {
+                        cell.bubbleView.transform = .identity
+                    }
+                }
+            }
         }
     }
     
@@ -785,6 +855,12 @@ class MainChatViewController: UIViewController,
         }
         cell.onThreadReplyTap = { [weak self] message in
             // Thread reply functionality removed
+        }
+        cell.onSwipeToReply = { [weak self] message in
+            self?.handleSwipeToReply(message: message)
+        }
+        cell.onReplyHeaderTap = { [weak self] originalMessage in
+            self?.scrollToMessage(originalMessage)
         }
         
         // Update cell height when image loads (for precise sizing like Instagram)
@@ -927,6 +1003,51 @@ class MainChatViewController: UIViewController,
         fadedCells.removeAll()
     }
     
+    
+    private func handleSwipeToReply(message: BaseMessage) {
+        // Set the message being replied to
+        messageBeingRepliedTo = message
+        
+        // Configure and show reply preview
+        replyPreviewView.configure(with: message)
+        showReplyPreview()
+        
+        // Focus input field
+        messageTextView.becomeFirstResponder()
+    }
+    
+    /// Shows the reply preview above the input bar
+    private func showReplyPreview() {
+        guard messageBeingRepliedTo != nil else { return }
+        
+        // Set preview height (approximately 60pt for 2 lines of text + padding)
+        replyPreviewHeightConstraint.constant = 60
+        
+        // Show with animation
+        replyPreviewView.show(animated: true)
+        
+        // Update layout
+        UIView.animate(withDuration: 0.25) {
+            self.view.layoutIfNeeded()
+        }
+    }
+    
+    /// Hides the reply preview and cancels reply
+    private func cancelReply() {
+        messageBeingRepliedTo = nil
+        hideReplyPreview()
+    }
+    
+    /// Hides the reply preview
+    private func hideReplyPreview() {
+        replyPreviewHeightConstraint.constant = 0
+        replyPreviewView.hide(animated: true)
+        
+        // Update layout
+        UIView.animate(withDuration: 0.25) {
+            self.view.layoutIfNeeded()
+        }
+    }
     
     private func shareMessage(message: BaseMessage) {
         var textToShare = ""

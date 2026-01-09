@@ -19,6 +19,15 @@ class MessageBubbleCell: UITableViewCell {
     private var deleteAnimator: MessageDeleteAnimator? // Telegram-style delete animator
     private let messageLabel = UILabel()
     let mediaImageView = UIImageView() // Made internal for frame access
+    
+    // Reply header UI (Instagram-style reply preview in message bubble)
+    private let replyHeaderContainer = UIView()
+    private let replyHeaderStackView = UIStackView() // Vertical stack for reply content
+    private let replyHeaderContentStack = UIStackView() // Horizontal stack for divider + text
+    private let replyHeaderDivider = UIView()
+    private let replyHeaderTextStack = UIStackView() // Vertical stack for sender name + preview
+    private let replySenderLabel = UILabel()
+    private let replyPreviewLabel = UILabel()
     private let fileContainerView = UIView()
     private let fileIconImageView = UIImageView()
     private let fileNameLabel = UILabel()
@@ -34,6 +43,15 @@ class MessageBubbleCell: UITableViewCell {
     var onMediaTap: ((BaseMessage) -> Void)?
     var onImageLoaded: (() -> Void)? // Callback when image loads to update cell height
     var onThreadReplyTap: ((BaseMessage) -> Void)? // Callback when thread reply button is tapped
+    var onSwipeToReply: ((BaseMessage) -> Void)? // Callback when swipe-to-reply is triggered
+    var onReplyHeaderTap: ((BaseMessage) -> Void)? // Callback when reply header is tapped (scroll to original)
+    
+    // Swipe-to-reply components
+    private let swipeContainerView = UIView() // Container that holds all message content
+    private let replyIconView = UIView() // Reply icon that appears behind message
+    private let replyIconImageView = UIImageView() // Icon image
+    private var swipeHandler: SwipeToReplyHandler?
+    private var panGestureRecognizer: UIPanGestureRecognizer?
 
     private var leadingConstraint: NSLayoutConstraint!
     private var trailingConstraint: NSLayoutConstraint!
@@ -54,7 +72,9 @@ class MessageBubbleCell: UITableViewCell {
     private var editedLabelTopToBubbleConstraint: NSLayoutConstraint!
     private var messageLabelTopToBubbleConstraint: NSLayoutConstraint!
     private var messageLabelTopToImageConstraint: NSLayoutConstraint!
+    private var messageLabelTopToReplyHeaderConstraint: NSLayoutConstraint!
     private var messageLabelBottomToBubbleConstraint: NSLayoutConstraint!
+    // Note: replyHeaderHeightConstraint removed - using stack view intrinsic size
     private var mediaImageViewLeadingConstraint: NSLayoutConstraint?
     private var mediaImageViewTrailingConstraint: NSLayoutConstraint?
     private var mediaImageViewBottomConstraint: NSLayoutConstraint?
@@ -65,6 +85,8 @@ class MessageBubbleCell: UITableViewCell {
     private var fileContainerLeadingConstraint: NSLayoutConstraint?
     private var fileContainerTrailingConstraint: NSLayoutConstraint?
     private var bubbleMinWidthConstraint: NSLayoutConstraint?
+    private var replyIconLeadingConstraint: NSLayoutConstraint?
+    private var replyIconTrailingConstraint: NSLayoutConstraint?
     
     // Track loaded media to avoid reloading and resizing jitters
     private var loadedMediaId: Int?
@@ -84,6 +106,34 @@ class MessageBubbleCell: UITableViewCell {
         selectionStyle = .none
         backgroundColor = .clear
         contentView.backgroundColor = .clear
+        
+        // Swipe container - holds all message content for swipe gesture
+        swipeContainerView.translatesAutoresizingMaskIntoConstraints = false
+        swipeContainerView.backgroundColor = .clear
+        contentView.addSubview(swipeContainerView)
+        
+        // Reply icon view - appears behind message when swiping
+        replyIconView.translatesAutoresizingMaskIntoConstraints = false
+        replyIconView.backgroundColor = .clear
+        replyIconView.isHidden = true
+        contentView.addSubview(replyIconView)
+        
+        // Reply icon image
+        replyIconImageView.translatesAutoresizingMaskIntoConstraints = false
+        replyIconImageView.image = UIImage(systemName: "arrowshape.turn.up.left.fill")
+        replyIconImageView.tintColor = .systemBlue
+        replyIconImageView.contentMode = .scaleAspectFit
+        replyIconView.addSubview(replyIconImageView)
+        
+        // Initialize swipe handler
+        swipeHandler = SwipeToReplyHandler()
+        swipeHandler?.delegate = self
+        
+        // Setup pan gesture recognizer
+        let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handleSwipeGesture(_:)))
+        panGesture.delegate = self
+        swipeContainerView.addGestureRecognizer(panGesture)
+        panGestureRecognizer = panGesture
 
         // Reactions container - positioned parallel to message (side by side)
         reactionsContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -134,7 +184,8 @@ class MessageBubbleCell: UITableViewCell {
         bubbleView.setContentCompressionResistancePriority(.required, for: .vertical)
         // Don't clip reactions - they should appear on top
         bubbleView.clipsToBounds = false
-        contentView.addSubview(bubbleView)
+        // Add bubbleView to swipeContainerView (not contentView) for swipe gesture
+        swipeContainerView.addSubview(bubbleView)
         
         // Dust particle animation view (hidden by default)
         dustParticleView.translatesAutoresizingMaskIntoConstraints = false
@@ -159,6 +210,65 @@ class MessageBubbleCell: UITableViewCell {
         messageLabel.lineBreakMode = .byWordWrapping
         bubbleView.addSubview(messageLabel)
         
+        // Reply header container (Instagram-style reply preview)
+        // Uses stack views for clean, maintainable layout
+        replyHeaderContainer.translatesAutoresizingMaskIntoConstraints = false
+        replyHeaderContainer.backgroundColor = UIColor.systemGray6.withAlphaComponent(0.5) // Slightly lighter background
+        replyHeaderContainer.isHidden = true
+        replyHeaderContainer.isUserInteractionEnabled = true
+        replyHeaderContainer.layer.cornerRadius = 8
+        replyHeaderContainer.clipsToBounds = true
+        let replyHeaderTap = UITapGestureRecognizer(target: self, action: #selector(replyHeaderTapped))
+        replyHeaderContainer.addGestureRecognizer(replyHeaderTap)
+        bubbleView.addSubview(replyHeaderContainer)
+        
+        // Vertical stack view for entire reply header
+        replyHeaderStackView.translatesAutoresizingMaskIntoConstraints = false
+        replyHeaderStackView.axis = .vertical
+        replyHeaderStackView.spacing = 0
+        replyHeaderStackView.alignment = .fill
+        replyHeaderStackView.distribution = .fill
+        replyHeaderContainer.addSubview(replyHeaderStackView)
+        
+        // Horizontal stack: divider + text content
+        replyHeaderContentStack.translatesAutoresizingMaskIntoConstraints = false
+        replyHeaderContentStack.axis = .horizontal
+        replyHeaderContentStack.spacing = 8
+        replyHeaderContentStack.alignment = .fill
+        replyHeaderContentStack.distribution = .fill
+        replyHeaderStackView.addArrangedSubview(replyHeaderContentStack)
+        
+        // Reply header divider (vertical line on left) - Instagram style
+        replyHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
+        replyHeaderDivider.backgroundColor = .systemBlue
+        replyHeaderDivider.widthAnchor.constraint(equalToConstant: 3).isActive = true
+        replyHeaderContentStack.addArrangedSubview(replyHeaderDivider)
+        
+        // Vertical stack for sender name + preview text
+        replyHeaderTextStack.translatesAutoresizingMaskIntoConstraints = false
+        replyHeaderTextStack.axis = .vertical
+        replyHeaderTextStack.spacing = 2
+        replyHeaderTextStack.alignment = .leading
+        replyHeaderTextStack.distribution = .fill
+        replyHeaderContentStack.addArrangedSubview(replyHeaderTextStack)
+        
+        // Reply sender name label (conditionally shown)
+        replySenderLabel.translatesAutoresizingMaskIntoConstraints = false
+        replySenderLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        replySenderLabel.textColor = .label
+        replySenderLabel.numberOfLines = 1
+        replySenderLabel.isHidden = true // Hidden by default, shown only when needed
+        replyHeaderTextStack.addArrangedSubview(replySenderLabel)
+        
+        // Reply preview text label
+        replyPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
+        replyPreviewLabel.font = .systemFont(ofSize: 13)
+        replyPreviewLabel.textColor = .secondaryLabel
+        replyPreviewLabel.numberOfLines = 2 // Allow 2 lines for preview
+        replyPreviewLabel.lineBreakMode = .byTruncatingTail
+        replyPreviewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        replyHeaderTextStack.addArrangedSubview(replyPreviewLabel)
+        
         // Media image view for photos
         mediaImageView.translatesAutoresizingMaskIntoConstraints = false
         mediaImageView.contentMode = .scaleAspectFit
@@ -168,7 +278,8 @@ class MessageBubbleCell: UITableViewCell {
         mediaImageView.isUserInteractionEnabled = true
         let imageTap = UITapGestureRecognizer(target: self, action: #selector(mediaTapped))
         mediaImageView.addGestureRecognizer(imageTap)
-        contentView.addSubview(mediaImageView)
+        // Add mediaImageView to swipeContainerView for swipe gesture
+        swipeContainerView.addSubview(mediaImageView)
         
         // File container view for documents/files
         fileContainerView.translatesAutoresizingMaskIntoConstraints = false
@@ -198,8 +309,9 @@ class MessageBubbleCell: UITableViewCell {
         fileSizeLabel.textColor = .secondaryLabel
         fileContainerView.addSubview(fileSizeLabel)
 
-        leadingConstraint = bubbleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-        trailingConstraint = bubbleView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+        // Bubble constraints now relative to swipeContainerView (not contentView)
+        leadingConstraint = bubbleView.leadingAnchor.constraint(equalTo: swipeContainerView.leadingAnchor, constant: 16)
+        trailingConstraint = bubbleView.trailingAnchor.constraint(equalTo: swipeContainerView.trailingAnchor, constant: -16)
         
         // Reactions container constraints - positioned parallel to message (bubble, image, or file)
         // For outgoing (right side): reactions on left (trailing constraint)
@@ -220,11 +332,39 @@ class MessageBubbleCell: UITableViewCell {
         let replyButtonHeight = replyCountButton.heightAnchor.constraint(equalToConstant: 24)
         replyButtonHeight.priority = UILayoutPriority(1000)
 
+        // Swipe container constraints - fills contentView
+        NSLayoutConstraint.activate([
+            swipeContainerView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            swipeContainerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            swipeContainerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            swipeContainerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            
+            // Reply icon - centered vertically, positioned dynamically based on message direction
+            // Will be updated in configure() based on isOutgoing
+            replyIconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            replyIconView.widthAnchor.constraint(equalToConstant: 40),
+            replyIconView.heightAnchor.constraint(equalToConstant: 40),
+            
+            // Reply icon image - centered in icon view
+            replyIconImageView.centerXAnchor.constraint(equalTo: replyIconView.centerXAnchor),
+            replyIconImageView.centerYAnchor.constraint(equalTo: replyIconView.centerYAnchor),
+            replyIconImageView.widthAnchor.constraint(equalToConstant: 24),
+            replyIconImageView.heightAnchor.constraint(equalToConstant: 24)
+        ])
+        
+        // Reply icon position constraints (will be set dynamically based on message direction)
+        replyIconLeadingConstraint = replyIconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+        replyIconTrailingConstraint = replyIconView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20)
+        // Initially inactive - will be activated in configure() based on isOutgoing
+        replyIconLeadingConstraint?.isActive = false
+        replyIconTrailingConstraint?.isActive = false
+        
         NSLayoutConstraint.activate([
             // Bubble view - positioned at top, let content determine size
-            bubbleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            // Now inside swipeContainerView instead of contentView
+            bubbleView.topAnchor.constraint(equalTo: swipeContainerView.topAnchor, constant: 4),
             // Text messages: max 75% width, bubble will size to label's content (label determines width)
-            bubbleView.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.75),
+            bubbleView.widthAnchor.constraint(lessThanOrEqualTo: swipeContainerView.widthAnchor, multiplier: 0.75),
             {
                 let c = bubbleView.widthAnchor.constraint(greaterThanOrEqualToConstant: 36)
                 c.priority = UILayoutPriority(999)
@@ -254,6 +394,17 @@ class MessageBubbleCell: UITableViewCell {
             editedLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 12),
             editedLabel.heightAnchor.constraint(equalToConstant: 18),
             
+            // Reply header container - positioned at top of bubble, full width
+            replyHeaderContainer.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 8),
+            replyHeaderContainer.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 8),
+            replyHeaderContainer.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -8),
+            
+            // Reply header stack view - fills container with padding
+            replyHeaderStackView.topAnchor.constraint(equalTo: replyHeaderContainer.topAnchor, constant: 6),
+            replyHeaderStackView.leadingAnchor.constraint(equalTo: replyHeaderContainer.leadingAnchor, constant: 4),
+            replyHeaderStackView.trailingAnchor.constraint(equalTo: replyHeaderContainer.trailingAnchor, constant: -4),
+            replyHeaderStackView.bottomAnchor.constraint(equalTo: replyHeaderContainer.bottomAnchor, constant: -6),
+            
             // Message label - equal padding on all sides (top/bottom via dedicated constraints)
             messageLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 10),
             messageLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -10),
@@ -272,6 +423,7 @@ class MessageBubbleCell: UITableViewCell {
         // Store message label constraints to toggle between text and image caption
         messageLabelTopToBubbleConstraint = messageLabel.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 10)
         messageLabelTopToImageConstraint = messageLabel.topAnchor.constraint(equalTo: mediaImageView.bottomAnchor, constant: 10)
+        messageLabelTopToReplyHeaderConstraint = messageLabel.topAnchor.constraint(equalTo: replyHeaderContainer.bottomAnchor, constant: 8)
         messageLabelBottomToBubbleConstraint = messageLabel.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: -10)
         
         // Default for text: label pinned to bubble
@@ -331,14 +483,16 @@ class MessageBubbleCell: UITableViewCell {
         
         // Create bottom constraints that can be toggled (Instagram/Telegram style - consistent spacing)
         // Use lower priority to avoid conflicts during initial layout
-        replyButtonBottomConstraint = replyCountButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
-        bubbleBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        // Constraints now relative to swipeContainerView (which is inside contentView)
+        replyButtonBottomConstraint = replyCountButton.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
+        bubbleBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
         // Reactions are parallel to bubble, so they don't affect bottom constraint - use bubble bottom
-        reactionsBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        reactionsBottomConstraint = bubbleView.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
         
         // Bottom constraints for thread reply and edited indicators
-        threadReplyBottomConstraint = threadReplyButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
-        editedLabelBottomConstraint = editedLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        // Constraints now relative to swipeContainerView
+        threadReplyBottomConstraint = threadReplyButton.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
+        editedLabelBottomConstraint = editedLabel.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
         threadReplyBottomConstraint.priority = UILayoutPriority(999)
         editedLabelBottomConstraint.priority = UILayoutPriority(999)
         
@@ -361,6 +515,82 @@ class MessageBubbleCell: UITableViewCell {
     @objc private func replyCountTapped() {
         guard let message = message else { return }
         onReplyCountTap?(message)
+    }
+    
+    @objc private func replyHeaderTapped() {
+        guard let message = message,
+              let quotedMessage = message.quotedMessage else { return }
+        // Callback to scroll to original message
+        onReplyHeaderTap?(quotedMessage)
+    }
+    
+    /// Configures the reply header if the message is a reply
+    /// This must be called AFTER message type configuration (text/media/file)
+    /// Uses stack views for clean, Instagram-style layout
+    private func configureReplyHeader() {
+        guard let message = message,
+              let quotedMessage = message.quotedMessage else {
+            // Not a reply - hide header completely
+            replyHeaderContainer.isHidden = true
+            replySenderLabel.isHidden = true
+            messageLabelTopToReplyHeaderConstraint.isActive = false
+            // Ensure bubble constraint is active if not already set by message type
+            if !messageLabelTopToBubbleConstraint.isActive {
+                messageLabelTopToBubbleConstraint.isActive = true
+            }
+            return
+        }
+        
+        // Show reply header
+        replyHeaderContainer.isHidden = false
+        
+        // Get current user ID to determine if we should show sender name
+        let currentUserId = CometChat.getLoggedInUser()?.uid
+        let quotedSenderId = quotedMessage.sender?.uid
+        
+        // Sender name logic (Instagram rules):
+        // - For outgoing messages: NEVER show own name
+        // - For incoming messages: Show sender name ONLY if replying to someone else
+        let shouldShowSenderName: Bool
+        if isOutgoing {
+            // Outgoing: Never show own name (we're replying to someone else)
+            shouldShowSenderName = false
+        } else {
+            // Incoming: Show sender name only if replying to a different user
+            shouldShowSenderName = (quotedSenderId != nil) && (quotedSenderId != currentUserId)
+        }
+        
+        // Configure sender name
+        if shouldShowSenderName {
+            let senderName = quotedMessage.sender?.name ?? quotedMessage.sender?.uid ?? "Unknown"
+            replySenderLabel.text = senderName
+            replySenderLabel.isHidden = false
+        } else {
+            replySenderLabel.isHidden = true
+        }
+        
+        // Configure preview text based on message type
+        let previewText: String
+        if let textMessage = quotedMessage as? TextMessage {
+            previewText = textMessage.text
+        } else if let mediaMessage = quotedMessage as? MediaMessage {
+            // Check message type to distinguish files from images
+            if mediaMessage.messageType == .file {
+                previewText = "File"
+            } else {
+                previewText = "Photo"
+            }
+        } else {
+            previewText = "Message"
+        }
+        
+        // Set preview text (stack view will handle truncation with numberOfLines)
+        replyPreviewLabel.text = previewText
+        
+        // Update message label constraint to position it below reply header
+        // Deactivate bubble constraint first to avoid conflicts
+        messageLabelTopToBubbleConstraint.isActive = false
+        messageLabelTopToReplyHeaderConstraint.isActive = true
     }
     
     @objc private func threadReplyTapped() {
@@ -635,6 +865,15 @@ class MessageBubbleCell: UITableViewCell {
         self.message = message
         self.isOutgoing = isOutgoing
         
+        // Set current message for swipe handler
+        swipeHandler?.currentMessage = message
+        
+        // Update reply icon position based on message direction
+        // Outgoing messages: reply icon on right (swipe left to reply)
+        // Incoming messages: reply icon on left (swipe right to reply)
+        replyIconLeadingConstraint?.isActive = !isOutgoing
+        replyIconTrailingConstraint?.isActive = isOutgoing
+        
         // Check if message is deleted first (for any message type)
         if let textMessage = message as? TextMessage {
             if textMessage.deletedAt > 0 {
@@ -664,6 +903,13 @@ class MessageBubbleCell: UITableViewCell {
         messageLabelTopToBubbleConstraint.isActive = true
         messageLabelBottomToBubbleConstraint.isActive = true
         messageLabelBottomConstraint?.isActive = false
+        
+        // Reset reply header completely
+        replyHeaderContainer.isHidden = true
+        replySenderLabel.isHidden = true
+        replySenderLabel.text = nil
+        replyPreviewLabel.text = nil
+        messageLabelTopToReplyHeaderConstraint.isActive = false
         
         // Reset message label constraint to default (top of bubble)
         messageLabelTopToImageConstraint.isActive = false
@@ -726,6 +972,9 @@ class MessageBubbleCell: UITableViewCell {
             
             // Use bubble-based constraints for text
             messageLabelTopToImageConstraint.isActive = false
+            // Note: messageLabelTopToBubbleConstraint will be set by configureReplyHeader()
+            // if there's no reply, or messageLabelTopToReplyHeaderConstraint if there is a reply
+            // We set bubble constraint as default here, configureReplyHeader() will override if needed
             messageLabelTopToBubbleConstraint.isActive = true
             messageLabelBottomConstraint?.isActive = false
             messageLabelBottomToBubbleConstraint.isActive = true
@@ -819,6 +1068,10 @@ class MessageBubbleCell: UITableViewCell {
             // Update file container background for incoming
             fileContainerView.backgroundColor = UIColor.white.withAlphaComponent(0.3)
         }
+        
+        // Configure reply header (must be done AFTER all message type configuration)
+        // This ensures the reply header appears at the top of the bubble with proper constraints
+        configureReplyHeader()
         
         // Update reactions
         updateReactions()
@@ -1349,6 +1602,76 @@ class MessageBubbleCell: UITableViewCell {
         // Return content-based size - ensure width matches target, height from content
         return CGSize(width: targetSize.width, height: max(size.height, 36)) // Minimum cell height
     }
+}
+
+// MARK: - Swipe-to-Reply Gesture Handling
+
+extension MessageBubbleCell {
+    
+    /// Handles pan gesture for swipe-to-reply
+    @objc private func handleSwipeGesture(_ gesture: UIPanGestureRecognizer) {
+        swipeHandler?.handlePanGesture(
+            gesture,
+            contentView: swipeContainerView,
+            replyIconView: replyIconView,
+            isOutgoing: isOutgoing
+        )
+    }
+}
+
+// MARK: - UIGestureRecognizerDelegate
+
+extension MessageBubbleCell {
+    
+    /// Gesture recognizer delegate: allows simultaneous gestures
+    /// This is critical - we need to allow vertical scrolling while detecting horizontal swipes
+    public override func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Allow simultaneous recognition with table view's pan gesture
+        // This enables vertical scrolling while still detecting horizontal swipes
+        return otherGestureRecognizer is UIPanGestureRecognizer
+    }
+    
+    /// Gesture recognizer delegate: determines if gesture should begin
+    /// Only begin if gesture is primarily horizontal
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let panGesture = gestureRecognizer as? UIPanGestureRecognizer else {
+            return false
+        }
+        
+        let translation = panGesture.translation(in: gestureRecognizer.view)
+        let velocity = panGesture.velocity(in: gestureRecognizer.view)
+        
+        // Determine if this is a horizontal swipe
+        // Check both translation and velocity to ensure it's horizontal
+        let horizontalMovement = abs(translation.x)
+        let verticalMovement = abs(translation.y)
+        
+        // Only begin if horizontal movement is greater than vertical (primarily horizontal)
+        // Also check velocity to catch fast horizontal swipes
+        let isHorizontal = horizontalMovement > verticalMovement || abs(velocity.x) > abs(velocity.y)
+        
+        // For outgoing messages: only allow left swipe (negative X)
+        // For incoming messages: only allow right swipe (positive X)
+        if isOutgoing {
+            // Outgoing: swipe left (negative X) to reply
+            return isHorizontal && translation.x < 0
+        } else {
+            // Incoming: swipe right (positive X) to reply
+            return isHorizontal && translation.x > 0
+        }
+    }
+}
+
+// MARK: - SwipeToReplyDelegate
+
+extension MessageBubbleCell: SwipeToReplyDelegate {
+    func didSwipeToReply(message: BaseMessage) {
+        // Call the callback
+        onSwipeToReply?(message)
+    }
+}
+
+extension MessageBubbleCell {
     
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -1361,6 +1684,23 @@ class MessageBubbleCell: UITableViewCell {
         // Clean up delete animator if any
         deleteAnimator?.cancel()
         deleteAnimator = nil
+        
+        // Reset swipe-to-reply state
+        swipeHandler?.reset()
+        swipeContainerView.transform = .identity
+        replyIconView.isHidden = true
+        replyIconView.alpha = 0
+        replyIconView.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+        replyIconLeadingConstraint?.isActive = false
+        replyIconTrailingConstraint?.isActive = false
+        
+        // Reset reply header completely (reuse-safe)
+        replyHeaderContainer.isHidden = true
+        replySenderLabel.isHidden = true
+        replySenderLabel.text = nil
+        replyPreviewLabel.text = nil
+        messageLabelTopToReplyHeaderConstraint.isActive = false
+        messageLabelTopToBubbleConstraint.isActive = true
         
         // Restore all alphas and transforms (for cell reuse)
         bubbleView.alpha = 1
