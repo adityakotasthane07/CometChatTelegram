@@ -143,8 +143,8 @@ class MessageBubbleCell: UITableViewCell {
         reactionsContainer.distribution = .fill
         reactionsContainer.backgroundColor = .clear
         reactionsContainer.isHidden = true
-        // Add to contentView (not bubbleView) so it can be positioned parallel
-        contentView.addSubview(reactionsContainer)
+        // Add to swipeContainerView so it moves with the message during swipe
+        swipeContainerView.addSubview(reactionsContainer)
         // Ensure reactions appear in front
         reactionsContainer.layer.zPosition = 1000
         

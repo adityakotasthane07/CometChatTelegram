@@ -901,9 +901,8 @@ class MainChatViewController: UIViewController,
         let myUid = CometChat.getLoggedInUser()?.uid
         let isMyMessage = message.sender?.uid == myUid
         
-        // Only show menu for own messages (Telegram behavior)
-        guard isMyMessage else { return }
-        
+        // Show menu for all messages (reactions work on all messages)
+        // Edit/Delete will only be shown for own messages via configure()
         currentActionMessage = message
         
         // Determine if this is a media/file message
@@ -911,8 +910,9 @@ class MainChatViewController: UIViewController,
         
         let menuView = MessageActionMenuView()
         menuView.delegate = self
-        // Configure menu based on message type
-        menuView.configure(isMyMessage: true, isMediaOrFile: isMediaOrFile)
+        // Configure menu based on message type and ownership
+        // Only show edit/delete for own messages, but reactions work for all
+        menuView.configure(isMyMessage: isMyMessage, isMediaOrFile: isMediaOrFile)
         menuView.onDismiss = { [weak self] in
             self?.restoreFadedMessages()
         }
@@ -964,8 +964,12 @@ class MainChatViewController: UIViewController,
                 // Fade out all other messages to focus on the selected one
                 self.fadeOutOtherMessages(except: indexPath)
                 
+                // Calculate if message is outgoing for proper menu positioning
+                let myUid = CometChat.getLoggedInUser()?.uid
+                let isOutgoing = message.sender?.uid == myUid
+                
                 // Show menu with message frame, background dimming, and message animation
-                menuView.show(in: self.view, aboveMessageFrame: messageFrameInView, isOutgoing: true, messageCell: cell, inputContainer: self.messageInputContainer, message: message)
+                menuView.show(in: self.view, aboveMessageFrame: messageFrameInView, isOutgoing: isOutgoing, messageCell: cell, inputContainer: self.messageInputContainer, message: message)
             }
         }
     }
@@ -1210,14 +1214,18 @@ class MainChatViewController: UIViewController,
                     let performRemoval: () -> Void = { [weak self] in
                         guard let self = self else { return }
                         print("🗑️ [DEBUG] Removing message from local array at index \(index)")
+                        
+                        // Use beginUpdates/endUpdates to batch the deletion and preserve other cell sizes
+                        // This ensures other visible cells maintain their size during deletion
+                        self.tableView.beginUpdates()
                         self.messages.remove(at: index)
                         self.updateEmptyStateVisibility()
                         self.tableView.deleteRows(at: [indexPath], with: .none)
-                        print("🗑️ [DEBUG] Message removed from UI. Remaining messages: \(self.messages.count)")
+                        self.tableView.endUpdates()
                         
-                        // Refetch messages from server to ensure UI is in sync
-                        print("🔄 [DEBUG] Refetching messages after deletion to sync with server")
-                        self.fetchMessageHistory()
+                        print("🗑️ [DEBUG] Message removed from UI. Remaining messages: \(self.messages.count)")
+                        // Note: No need to refetch - message is already deleted on server and removed locally
+                        // Refetching would cause all visible cells to resize unnecessarily
                     }
                     
                     // If cell is visible, play delete animation; otherwise remove immediately
@@ -1230,8 +1238,7 @@ class MainChatViewController: UIViewController,
                     }
                 } else {
                     print("⚠️ [DEBUG] Message ID=\(messageId) not found in local array after deletion")
-                    // Still refetch to stay in sync
-                    self?.fetchMessageHistory()
+                    // Message not found - might have been deleted already, no action needed
                 }
             }
         }, onError: { error in
@@ -1342,8 +1349,21 @@ class MainChatViewController: UIViewController,
     }
     
     // Helper method to update message in array and reload cell immediately
+    // Preserves quotedMessage to prevent reply header from disappearing
     private func updateMessageInArray(_ updatedMessage: BaseMessage) {
         if let index = messages.firstIndex(where: { $0.id == updatedMessage.id }) {
+            let originalMessage = messages[index]
+            
+            // Preserve quotedMessage from original message if updated message doesn't have it
+            // This prevents reply headers from disappearing when reactions are added/removed
+            // quotedMessage is a property of BaseMessage, so this works for all message types
+            if originalMessage.quotedMessage != nil && updatedMessage.quotedMessage == nil {
+                updatedMessage.quotedMessage = originalMessage.quotedMessage
+            }
+            if originalMessage.quotedMessageId > 0 && updatedMessage.quotedMessageId == 0 {
+                updatedMessage.quotedMessageId = originalMessage.quotedMessageId
+            }
+            
             messages[index] = updatedMessage
             tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
         }
@@ -1385,6 +1405,17 @@ class MainChatViewController: UIViewController,
             
             DispatchQueue.main.async {
                 if index < self.messages.count {
+                    // Preserve quotedMessage from original message if refetched message doesn't have it
+                    // This prevents reply headers from disappearing when messages are refetched
+                    // quotedMessage is a property of BaseMessage, so this works for all message types
+                    let originalMessage = self.messages[index]
+                    if originalMessage.quotedMessage != nil && updatedMessage.quotedMessage == nil {
+                        updatedMessage.quotedMessage = originalMessage.quotedMessage
+                    }
+                    if originalMessage.quotedMessageId > 0 && updatedMessage.quotedMessageId == 0 {
+                        updatedMessage.quotedMessageId = originalMessage.quotedMessageId
+                    }
+                    
                     // Update with the fresh message from server (has all metadata including editedAt, editedBy)
                     self.messages[index] = updatedMessage
                     self.tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)

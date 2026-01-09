@@ -304,8 +304,8 @@ class MessageActionMenuView: UIView {
             }
         }
         
-        // Only show Copy and Edit for text messages (not media/file)
-        if !isMediaOrFile {
+        // Only show Copy and Edit for text messages (not media/file) and only for own messages
+        if !isMediaOrFile && isMyMessage {
             addSeparator()
             
             // Copy
@@ -334,12 +334,15 @@ class MessageActionMenuView: UIView {
             }
         }
         
-        addSeparator()
-        
-        // Delete (in red)
-        addMenuItem(title: "Delete", icon: "trash", isDestructive: true) { [weak self] in
-            self?.restoreMessagePosition {
-                self?.delegate?.didSelectDelete()
+        // Only show Delete for own messages
+        if isMyMessage {
+            addSeparator()
+            
+            // Delete (in red)
+            addMenuItem(title: "Delete", icon: "trash", isDestructive: true) { [weak self] in
+                self?.restoreMessagePosition {
+                    self?.delegate?.didSelectDelete()
+                }
             }
         }
     }
