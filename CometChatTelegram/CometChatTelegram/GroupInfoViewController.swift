@@ -27,7 +27,6 @@ class GroupInfoViewController: UIViewController {
     private let groupImageView = UIImageView()
     private let groupInitialLabel = UILabel()
     private let groupNameLabel = UILabel()
-    private let editIconButton = UIButton(type: .system)
     
     // MARK: - Init
     init(groupGuid: String) {
@@ -51,9 +50,7 @@ class GroupInfoViewController: UIViewController {
         currentUser = CometChat.getLoggedInUser()
         setupTableView()
         setupActivityIndicator()
-        setupImagePicker()
-        
-        // Fetch group info first, then members
+
         fetchGroupInfo()
     }
     
@@ -65,7 +62,22 @@ class GroupInfoViewController: UIViewController {
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Cell")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Value1Cell")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "GroupIconCell")
-        tableView.separatorInset = UIEdgeInsets(top: 0, left: 60, bottom: 0, right: 0)
+        // Modern spacing: account for larger avatar (44pt) + padding
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 68, bottom: 0, right: 0)
+        // Use grouped style for card-like appearance
+        tableView.separatorColor = .separator
+        // Proper spacing between rows and sections
+        tableView.sectionHeaderHeight = UITableView.automaticDimension
+        tableView.estimatedSectionHeaderHeight = 40 // Increased for better prominence
+        tableView.sectionFooterHeight = 0 // No footers for cleaner look
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 64 // Increased to account for better padding (14pt top + 14pt bottom + 36pt content ≈ 64pt)
+        
+        // Increased section spacing for better visual separation
+        // This creates more breathing room between Group Info, Members, and Actions sections
+        if #available(iOS 15.0, *) {
+            tableView.sectionHeaderTopPadding = 0 // Use default spacing
+        }
         
         // Add pull to refresh
         let refreshControl = UIRefreshControl()
@@ -99,9 +111,9 @@ class GroupInfoViewController: UIViewController {
     private func setupGroupIconView() {
         // Only setup if not already configured
         if groupIconView.subviews.isEmpty {
-            let iconSize: CGFloat = 75
-            let iconRadius: CGFloat = 37.5
-            let editButtonSize: CGFloat = 26
+            let iconSize: CGFloat = 100 // Larger size for better visual impact
+            let iconRadius: CGFloat = 50
+            let editButtonSize: CGFloat = 28
             
             groupIconView.translatesAutoresizingMaskIntoConstraints = false
             groupIconView.backgroundColor = .systemBlue
@@ -117,20 +129,11 @@ class GroupInfoViewController: UIViewController {
             groupImageView.isHidden = true
             groupIconView.addSubview(groupImageView)
             
-            // Edit icon button overlay - bigger and more visible
-            editIconButton.translatesAutoresizingMaskIntoConstraints = false
-            editIconButton.setImage(UIImage(systemName: "pencil.circle.fill"), for: .normal)
-            editIconButton.tintColor = .white
-            editIconButton.backgroundColor = .systemBlue
-            editIconButton.layer.cornerRadius = editButtonSize / 2
-            editIconButton.layer.borderWidth = 2.5
-            editIconButton.layer.borderColor = UIColor.white.cgColor
-            editIconButton.addTarget(self, action: #selector(editAvatarTapped), for: .touchUpInside)
-            groupIconView.addSubview(editIconButton)
+            // Edit icon button removed - group icon is not editable
             
-            // Group initial label
+            // Group initial label - larger font for bigger icon
             groupInitialLabel.translatesAutoresizingMaskIntoConstraints = false
-            groupInitialLabel.font = .systemFont(ofSize: 28, weight: .bold)
+            groupInitialLabel.font = .systemFont(ofSize: 36, weight: .bold)
             groupInitialLabel.textColor = .white
             groupInitialLabel.textAlignment = .center
             groupIconView.addSubview(groupInitialLabel)
@@ -142,12 +145,6 @@ class GroupInfoViewController: UIViewController {
                 groupImageView.trailingAnchor.constraint(equalTo: groupIconView.trailingAnchor),
                 groupImageView.bottomAnchor.constraint(equalTo: groupIconView.bottomAnchor),
                 
-                // Edit button - bottom right corner, bigger
-                editIconButton.trailingAnchor.constraint(equalTo: groupIconView.trailingAnchor, constant: -2),
-                editIconButton.bottomAnchor.constraint(equalTo: groupIconView.bottomAnchor, constant: -2),
-                editIconButton.widthAnchor.constraint(equalToConstant: editButtonSize),
-                editIconButton.heightAnchor.constraint(equalToConstant: editButtonSize),
-                
                 // Initial label centered in icon
                 groupInitialLabel.centerXAnchor.constraint(equalTo: groupIconView.centerXAnchor),
                 groupInitialLabel.centerYAnchor.constraint(equalTo: groupIconView.centerYAnchor)
@@ -155,75 +152,86 @@ class GroupInfoViewController: UIViewController {
         }
     }
     
-    // Create custom header view for Group Info section
+    // Create custom header view for Group Info section - Modern, clean design
     private func createGroupInfoHeaderView() -> UIView {
         let headerView = UIView()
         headerView.backgroundColor = .clear
         
+        // Container for header content with proper spacing
+        let contentContainer = UIView()
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(contentContainer)
+        
         // Remove icon view from previous superview if it exists
         groupIconView.removeFromSuperview()
         
-        // Setup icon view
+        // Setup icon view with shadow
         setupGroupIconView()
-        headerView.addSubview(groupIconView)
+        contentContainer.addSubview(groupIconView)
+        
+        // Add subtle shadow to group icon
+        groupIconView.layer.shadowColor = UIColor.black.cgColor
+        groupIconView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        groupIconView.layer.shadowRadius = 8
+        groupIconView.layer.shadowOpacity = 0.1
         
         // Update icon content
         updateGroupIcon()
         
-        // Group name label with pencil icon
+        // Group name label - not editable, no pencil icon
         let nameContainerView = UIView()
         nameContainerView.translatesAutoresizingMaskIntoConstraints = false
-        nameContainerView.isUserInteractionEnabled = true
-        headerView.addSubview(nameContainerView)
-        
-        // Add tap gesture for editing name (if admin)
-        if isAdmin {
-            let tapGesture = UITapGestureRecognizer(target: self, action: #selector(editGroupNameTapped))
-            nameContainerView.addGestureRecognizer(tapGesture)
-        }
+        nameContainerView.isUserInteractionEnabled = false // Not editable
+        contentContainer.addSubview(nameContainerView)
         
         groupNameLabel.translatesAutoresizingMaskIntoConstraints = false
-        groupNameLabel.font = .systemFont(ofSize: 20, weight: .semibold)
+        groupNameLabel.font = .systemFont(ofSize: 24, weight: .bold)
         groupNameLabel.textColor = .label
         groupNameLabel.textAlignment = .center
         groupNameLabel.text = group?.name ?? "Loading..."
         nameContainerView.addSubview(groupNameLabel)
         
-        // Pencil icon button (only for admins)
-        let pencilButton = UIButton(type: .system)
-        pencilButton.translatesAutoresizingMaskIntoConstraints = false
-        pencilButton.setImage(UIImage(systemName: "pencil"), for: .normal)
-        pencilButton.tintColor = .systemBlue
-        pencilButton.addTarget(self, action: #selector(editGroupNameTapped), for: .touchUpInside)
-        pencilButton.isHidden = !isAdmin
-        pencilButton.isEnabled = isAdmin
-        nameContainerView.addSubview(pencilButton)
+        // Member count subtitle - smaller, lighter, more secondary
+        let memberCountLabel = UILabel()
+        memberCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        memberCountLabel.font = .systemFont(ofSize: 13, weight: .regular) // Reduced from 15pt for better hierarchy
+        memberCountLabel.textColor = .secondaryLabel
+        memberCountLabel.textAlignment = .center
+        let memberCount = group?.membersCount ?? members.count
+        memberCountLabel.text = "\(memberCount) member\(memberCount == 1 ? "" : "s")"
+        contentContainer.addSubview(memberCountLabel)
         
         NSLayoutConstraint.activate([
-            // Icon view at top, centered horizontally
-            groupIconView.centerXAnchor.constraint(equalTo: headerView.centerXAnchor),
-            groupIconView.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 20),
-            groupIconView.widthAnchor.constraint(equalToConstant: 75),
-            groupIconView.heightAnchor.constraint(equalToConstant: 75),
+            // Content container centered with generous padding
+            contentContainer.centerXAnchor.constraint(equalTo: headerView.centerXAnchor),
+            contentContainer.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 32),
+            contentContainer.leadingAnchor.constraint(greaterThanOrEqualTo: headerView.leadingAnchor, constant: 20),
+            contentContainer.trailingAnchor.constraint(lessThanOrEqualTo: headerView.trailingAnchor, constant: -20),
+            contentContainer.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -24),
             
-            // Name container below icon, centered with proper spacing
-            nameContainerView.centerXAnchor.constraint(equalTo: headerView.centerXAnchor),
-            nameContainerView.topAnchor.constraint(equalTo: groupIconView.bottomAnchor, constant: 14),
-            nameContainerView.heightAnchor.constraint(equalToConstant: 28),
-            nameContainerView.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -16),
+            // Icon view at top, centered horizontally, larger size
+            groupIconView.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
+            groupIconView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            groupIconView.widthAnchor.constraint(equalToConstant: 100),
+            groupIconView.heightAnchor.constraint(equalToConstant: 100),
             
-            // Group name label
+            // Name container below icon with proper spacing
+            nameContainerView.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
+            nameContainerView.topAnchor.constraint(equalTo: groupIconView.bottomAnchor, constant: 20),
+            nameContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: contentContainer.leadingAnchor),
+            nameContainerView.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor),
+            
+            // Group name label - centered, no edit button
             groupNameLabel.centerXAnchor.constraint(equalTo: nameContainerView.centerXAnchor),
             groupNameLabel.centerYAnchor.constraint(equalTo: nameContainerView.centerYAnchor),
             groupNameLabel.leadingAnchor.constraint(greaterThanOrEqualTo: nameContainerView.leadingAnchor, constant: 16),
-            groupNameLabel.trailingAnchor.constraint(lessThanOrEqualTo: pencilButton.leadingAnchor, constant: -8),
+            groupNameLabel.trailingAnchor.constraint(lessThanOrEqualTo: nameContainerView.trailingAnchor, constant: -16),
             
-            // Pencil button
-            pencilButton.leadingAnchor.constraint(equalTo: groupNameLabel.trailingAnchor, constant: 8),
-            pencilButton.centerYAnchor.constraint(equalTo: nameContainerView.centerYAnchor),
-            pencilButton.widthAnchor.constraint(equalToConstant: 22),
-            pencilButton.heightAnchor.constraint(equalToConstant: 22),
-            pencilButton.trailingAnchor.constraint(lessThanOrEqualTo: nameContainerView.trailingAnchor, constant: -16)
+            // Member count label below name with increased spacing for better visual hierarchy
+            // 18pt spacing matches iOS Settings / Telegram spacing patterns
+            memberCountLabel.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
+            memberCountLabel.topAnchor.constraint(equalTo: nameContainerView.bottomAnchor, constant: 18),
+            memberCountLabel.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
         ])
         
         return headerView
@@ -346,14 +354,16 @@ class GroupInfoViewController: UIViewController {
         for uid in memberUids {
             CometChat.getUser(UID: uid, onSuccess: { [weak self] user in
                 DispatchQueue.main.async {
-                    guard let self = self, let userUid = user?.uid else { return }
+                    guard let self = self, let user = user, let userUid = user.uid else { return }
                     self.memberUsers[userUid] = user
                     // Reload the specific row if visible
                     if let index = self.members.firstIndex(where: { $0.uid == userUid }) {
                         let indexPath = IndexPath(row: index, section: 1)
-                        if let cell = self.tableView.cellForRow(at: indexPath) {
-                            // Update avatar for this cell
-                            self.updateCellAvatar(cell: cell, member: self.members[index], memberName: user?.name ?? self.members[index].name ?? "Unknown")
+                        if let cell = self.tableView.cellForRow(at: indexPath),
+                           let avatarImageView = cell.contentView.subviews.first(where: { $0.tag == 998 }) as? UIImageView {
+                            // Update avatar for this cell using custom image view
+                            let memberName = user.name ?? self.members[index].name ?? "Unknown"
+                            self.updateCellAvatar(cell: cell, avatarImageView: avatarImageView, member: self.members[index], memberName: memberName)
                         }
                     }
                 }
@@ -363,21 +373,19 @@ class GroupInfoViewController: UIViewController {
         }
     }
     
-    private func updateCellAvatar(cell: UITableViewCell, member: GroupMember, memberName: String) {
-        let avatarSize: CGFloat = 36
-        cell.imageView?.layer.cornerRadius = avatarSize / 2
-        cell.imageView?.clipsToBounds = true
+    private func updateCellAvatar(cell: UITableViewCell, avatarImageView: UIImageView, member: GroupMember, memberName: String) {
+        let avatarSize: CGFloat = 44 // Larger avatar for better visibility
         
         // Get user from cache - use whatever URL comes from server
         if let uid = member.uid, let user = memberUsers[uid], let avatarUrl = user.avatar, !avatarUrl.isEmpty {
             // Try to load as URL first
             if let url = URL(string: avatarUrl) {
-                loadMemberAvatar(url: url, imageView: cell.imageView, memberName: memberName, size: avatarSize)
+                loadMemberAvatar(url: url, imageView: avatarImageView, memberName: memberName, size: avatarSize)
                 return
             } else if FileManager.default.fileExists(atPath: avatarUrl) {
                 // Try as local file path
                 if let image = UIImage(contentsOfFile: avatarUrl) {
-                    cell.imageView?.image = image
+                    avatarImageView.image = image
                     return
                 }
             }
@@ -385,7 +393,9 @@ class GroupInfoViewController: UIViewController {
         
         // Fallback to initial
         let avatarImage = GroupInfoViewController.createAvatarImage(text: String(memberName.prefix(1).uppercased()), size: avatarSize)
-        cell.imageView?.image = avatarImage
+        avatarImageView.image = avatarImage
+        // Re-apply frame after setting image to ensure size is maintained
+        cell.imageView?.frame = CGRect(x: 16, y: (cell.contentView.bounds.height - avatarSize) / 2, width: avatarSize, height: avatarSize)
     }
     
     private func checkAdminStatus() {
@@ -461,8 +471,7 @@ class GroupInfoViewController: UIViewController {
             groupInitialLabel.isHidden = false
         }
         
-        // Only show edit button if user is admin/owner
-        editIconButton.isHidden = !isAdmin
+        // Edit button removed - group icon is not editable
     }
     
     private func editGroupName() {
@@ -553,40 +562,6 @@ class GroupInfoViewController: UIViewController {
                 imageView?.image = image
             }
         }.resume()
-    }
-    
-    private func setupImagePicker() {
-        // Image picker will be presented when edit button is tapped
-    }
-    
-    @objc private func editAvatarTapped() {
-        guard isAdmin else { return }
-        
-        let alert = UIAlertController(title: "Change Group Avatar", message: "Choose an option", preferredStyle: .actionSheet)
-        
-        alert.addAction(UIAlertAction(title: "Photo Library", style: .default) { [weak self] _ in
-            self?.presentImagePicker(sourceType: .photoLibrary)
-        })
-        
-        alert.addAction(UIAlertAction(title: "Camera", style: .default) { [weak self] _ in
-            self?.presentImagePicker(sourceType: .camera)
-        })
-        
-        if groupImageView.image != nil {
-            alert.addAction(UIAlertAction(title: "Remove Avatar", style: .destructive) { [weak self] _ in
-                self?.removeGroupAvatar()
-            })
-        }
-        
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        
-        // For iPad
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = editIconButton
-            popover.sourceRect = editIconButton.bounds
-        }
-        
-        present(alert, animated: true)
     }
     
     private func presentImagePicker(sourceType: UIImagePickerController.SourceType) {
@@ -716,6 +691,66 @@ class GroupInfoViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
     }
+    
+    // MARK: - Helper: Create Role Badge
+    
+    /// Creates a modern role badge view with rounded corners and background color (for accessory view)
+    private func createRoleBadge(text: String, textColor: UIColor, backgroundColor: UIColor) -> UIView {
+        let containerView = UIView()
+        containerView.translatesAutoresizingMaskIntoConstraints = false
+        
+        let badgeLabel = UILabel()
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.text = text
+        badgeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        badgeLabel.textColor = textColor
+        badgeLabel.textAlignment = .center
+        
+        containerView.addSubview(badgeLabel)
+        containerView.backgroundColor = backgroundColor
+        containerView.layer.cornerRadius = 8
+        containerView.clipsToBounds = true
+        
+        NSLayoutConstraint.activate([
+            badgeLabel.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 4),
+            badgeLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 8),
+            badgeLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -8),
+            badgeLabel.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -4),
+            containerView.heightAnchor.constraint(equalToConstant: 24)
+        ])
+        
+        return containerView
+    }
+    
+    /// Creates a compact inline role badge for use next to member name
+    /// Smaller, more subtle design that sits inline with text
+    private func createInlineRoleBadge(text: String, textColor: UIColor, backgroundColor: UIColor) -> UIView {
+        let containerView = UIView()
+        containerView.translatesAutoresizingMaskIntoConstraints = false
+        
+        let badgeLabel = UILabel()
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.text = text
+        badgeLabel.font = .systemFont(ofSize: 11, weight: .medium) // Slightly smaller for inline use
+        badgeLabel.textColor = textColor
+        badgeLabel.textAlignment = .center
+        
+        containerView.addSubview(badgeLabel)
+        containerView.backgroundColor = backgroundColor
+        containerView.layer.cornerRadius = 6 // Slightly smaller radius for compact badge
+        containerView.clipsToBounds = true
+        
+        // Compact padding for inline badge
+        NSLayoutConstraint.activate([
+            badgeLabel.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 3),
+            badgeLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 6),
+            badgeLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -6),
+            badgeLabel.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -3),
+            containerView.heightAnchor.constraint(equalToConstant: 20) // Compact height
+        ])
+        
+        return containerView
+    }
 }
 
 // MARK: - UITableViewDataSource
@@ -743,37 +778,12 @@ extension GroupInfoViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch section {
-        case 0:
-            return "Group Info"
-        case 1:
-            let memberCount = group?.membersCount ?? members.count
-            return "MEMBERS (\(memberCount))"
-        case 2:
-            return "Actions"
-        default:
-            return nil
-        }
-    }
-    
-    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        if section == 0 {
-            return createGroupInfoHeaderView()
-        }
+        // Return nil to use custom header views (handled in Delegate)
         return nil
     }
     
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        if section == 0 {
-            return 153 // 20 top + 75 icon + 14 spacing + 28 name + 16 bottom = 153
-        }
-        return UITableView.automaticDimension
-    }
-    
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 1 && !members.isEmpty {
-            return "\(members.count) member\(members.count == 1 ? "" : "s")"
-        }
+        // Remove footer - member count is now in header subtitle
         return nil
     }
     
@@ -794,40 +804,111 @@ extension GroupInfoViewController: UITableViewDataSource {
         
         switch indexPath.section {
             
-        case 1: // Members
+        case 1: // Members - Modern card-style design with inline admin badge
             if indexPath.row < members.count {
                 let member = members[indexPath.row]
                 let memberName = member.name ?? member.uid ?? "Unknown"
-                cell.textLabel?.text = memberName
-                cell.textLabel?.font = .systemFont(ofSize: 16)
-                print("📋 [CELL] Member cell [\(indexPath.row)]: \(memberName), UID: \(member.uid ?? "nil"), Scope: \(member.scope)")
                 
-                // Show role badge with better styling
+                // Clear default textLabel to build custom layout
+                cell.textLabel?.text = nil
+                cell.detailTextLabel?.text = nil
+                cell.accessoryView = nil
+                cell.accessoryType = .none
+                cell.imageView?.image = nil // Clear system imageView to prevent interference
+                
+                // Remove any existing custom views from contentView
+                cell.contentView.subviews.forEach { subview in
+                    if subview.tag == 999 || subview.tag == 998 { // Tag custom views for easy removal
+                        subview.removeFromSuperview()
+                    }
+                }
+                
+                // Create custom avatar image view with fixed size (not using cell.imageView)
+                let avatarSize: CGFloat = 44
+                let avatarImageView = UIImageView()
+                avatarImageView.translatesAutoresizingMaskIntoConstraints = false
+                avatarImageView.contentMode = .scaleAspectFill
+                avatarImageView.clipsToBounds = true
+                avatarImageView.layer.cornerRadius = avatarSize / 2
+                avatarImageView.tag = 998 // Tag for easy removal
+                cell.contentView.addSubview(avatarImageView)
+                
+                // Create horizontal stack view for name + badge
+                let nameStackView = UIStackView()
+                nameStackView.translatesAutoresizingMaskIntoConstraints = false
+                nameStackView.axis = .horizontal
+                nameStackView.alignment = .center
+                nameStackView.spacing = 8 // Spacing between name and badge
+                nameStackView.tag = 999
+                cell.contentView.addSubview(nameStackView)
+                
+                // Name label
+                let nameLabel = UILabel()
+                nameLabel.translatesAutoresizingMaskIntoConstraints = false
+                nameLabel.text = memberName
+                nameLabel.font = .systemFont(ofSize: 17, weight: .regular)
+                nameLabel.textColor = .label
+                nameLabel.numberOfLines = 1
+                nameStackView.addArrangedSubview(nameLabel)
+                
+                // Determine role and styling
                 var roleText = ""
                 var roleColor: UIColor = .secondaryLabel
+                var roleBackgroundColor: UIColor = .systemGray6
                 
-                // Check if this member is the owner first
+                // Determine role - Owner shows as Admin
                 if group?.owner == member.uid {
-                    roleText = "Owner"
-                    roleColor = .systemOrange
+                    roleText = "Admin" // Owner displayed as Admin
+                    roleColor = .systemBlue
+                    roleBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
                 } else if member.scope == .admin {
                     roleText = "Admin"
                     roleColor = .systemBlue
+                    roleBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
                 } else if member.scope == .moderator {
                     roleText = "Moderator"
                     roleColor = .systemPurple
-                } else {
-                    roleText = "Member"
-                    roleColor = .secondaryLabel
+                    roleBackgroundColor = UIColor.systemPurple.withAlphaComponent(0.15)
                 }
                 
-                cell.detailTextLabel?.text = roleText
-                cell.detailTextLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-                cell.detailTextLabel?.textColor = roleColor
-                cell.selectionStyle = .default
+                // Add badge to stack view if role exists
+                if !roleText.isEmpty {
+                    let badgeView = createInlineRoleBadge(text: roleText, textColor: roleColor, backgroundColor: roleBackgroundColor)
+                    nameStackView.addArrangedSubview(badgeView)
+                }
                 
-                // Load member avatar or use placeholder
-                updateCellAvatar(cell: cell, member: member, memberName: memberName)
+                // Add spacer to push content left (accounting for avatar on left)
+                let spacerView = UIView()
+                spacerView.translatesAutoresizingMaskIntoConstraints = false
+                spacerView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                nameStackView.addArrangedSubview(spacerView)
+                
+                // Layout constraints for avatar - fixed size, won't resize on selection
+                NSLayoutConstraint.activate([
+                    avatarImageView.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+                    avatarImageView.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+                    avatarImageView.widthAnchor.constraint(equalToConstant: avatarSize),
+                    avatarImageView.heightAnchor.constraint(equalToConstant: avatarSize)
+                ])
+                
+                // Layout constraints - align with avatar (68pt from left = 16pt margin + 44pt avatar + 8pt spacing)
+                // Improved vertical padding (14pt top/bottom) for better touch targets and visual breathing room
+                NSLayoutConstraint.activate([
+                    nameStackView.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 68),
+                    nameStackView.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+                    nameStackView.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+                    nameStackView.topAnchor.constraint(greaterThanOrEqualTo: cell.contentView.topAnchor, constant: 14),
+                    nameStackView.bottomAnchor.constraint(lessThanOrEqualTo: cell.contentView.bottomAnchor, constant: -14)
+                ])
+                
+                cell.selectionStyle = .default
+                cell.backgroundColor = .secondarySystemGroupedBackground
+                
+                // Proper spacing between member rows - ensure consistent separator inset
+                cell.separatorInset = UIEdgeInsets(top: 0, left: 68, bottom: 0, right: 0)
+                
+                // Load member avatar into custom image view
+                updateCellAvatar(cell: cell, avatarImageView: avatarImageView, member: member, memberName: memberName)
             } else {
                 // Fallback if members array is empty but we have a count
                 cell.textLabel?.text = members.isEmpty ? "No members" : "Loading members..."
@@ -835,46 +916,59 @@ extension GroupInfoViewController: UITableViewDataSource {
                 cell.textLabel?.font = .systemFont(ofSize: 16)
                 cell.detailTextLabel?.text = nil
                 cell.imageView?.image = nil
+                cell.accessoryView = nil
                 cell.selectionStyle = .none
+                cell.backgroundColor = .secondarySystemGroupedBackground
             }
             
-        case 2: // Actions
-            cell.textLabel?.font = .systemFont(ofSize: 16)
+        case 2: // Actions - Modern card-style design with clear visual hierarchy
+            cell.textLabel?.font = .systemFont(ofSize: 17, weight: .regular)
             cell.imageView?.image = nil // Clear any previous image
+            cell.backgroundColor = .secondarySystemGroupedBackground
+            cell.selectionStyle = .default
+            
             if isAdmin {
                 switch indexPath.row {
-                case 0:
+                case 0: // Add Members - Primary action
                     cell.textLabel?.text = "Add Members"
-                    cell.textLabel?.textColor = .systemBlue
+                    cell.textLabel?.textColor = .label
                     if let icon = UIImage(systemName: "person.badge.plus") {
                         cell.imageView?.image = icon
                         cell.imageView?.tintColor = .systemBlue
                     }
                     cell.accessoryType = .disclosureIndicator
-                case 1:
+                    cell.accessoryView = nil
+                case 1: // Leave Group - Warning action
                     cell.textLabel?.text = "Leave Group"
                     cell.textLabel?.textColor = .systemOrange
                     if let icon = UIImage(systemName: "rectangle.portrait.and.arrow.right") {
                         cell.imageView?.image = icon
                         cell.imageView?.tintColor = .systemOrange
                     }
-                case 2:
+                    cell.accessoryType = .none
+                    cell.accessoryView = nil
+                case 2: // Delete Group - Destructive action
                     cell.textLabel?.text = "Delete Group"
                     cell.textLabel?.textColor = .systemRed
                     if let icon = UIImage(systemName: "trash") {
                         cell.imageView?.image = icon
                         cell.imageView?.tintColor = .systemRed
                     }
+                    cell.accessoryType = .none
+                    cell.accessoryView = nil
                 default:
                     break
                 }
             } else {
+                // Leave Group - Warning action
                 cell.textLabel?.text = "Leave Group"
                 cell.textLabel?.textColor = .systemOrange
                 if let icon = UIImage(systemName: "rectangle.portrait.and.arrow.right") {
                     cell.imageView?.image = icon
                     cell.imageView?.tintColor = .systemOrange
                 }
+                cell.accessoryType = .none
+                cell.accessoryView = nil
             }
             
         default:
@@ -887,6 +981,39 @@ extension GroupInfoViewController: UITableViewDataSource {
 
 // MARK: - UITableViewDelegate
 extension GroupInfoViewController: UITableViewDelegate {
+    
+    // Custom section headers for all sections
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        // Section 0 (Group Info) uses custom header view with avatar and name
+        if section == 0 {
+            return createGroupInfoHeaderView()
+        }
+        
+        // Create custom header view for Members and Actions sections
+        let headerView = UIView()
+        headerView.backgroundColor = .clear
+        
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold) // Prominent but not overwhelming
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.text = section == 1 ? "MEMBERS" : "ACTIONS"
+        
+        headerView.addSubview(titleLabel)
+        
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 20),
+            titleLabel.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -20),
+            titleLabel.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 12), // Generous top padding
+            titleLabel.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -4) // Bottom padding
+        ])
+        
+        return headerView
+    }
+    
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        return UITableView.automaticDimension // All headers use automatic dimension
+    }
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)

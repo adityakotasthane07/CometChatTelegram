@@ -814,18 +814,50 @@ class MessageBubbleCell: UITableViewCell {
         reactionsHeightConstraint.constant = 24 // Height for reactions (emoji + padding)
         reactionsHeightConstraint.priority = UILayoutPriority(999) // Required when visible
         
-        // Create reaction views for ALL reactions (Instagram/Telegram style - multiple emojis visible)
-        // Display all unique emojis simultaneously
-        for reaction in reactionCounts {
-            let reactionView = createReactionView(
-                emoji: reaction.reaction,
-                count: reaction.count,
-                reactedByMe: reaction.reactedByMe
-            )
+        // Display logic: Max 2 emojis visible
+        // - If same emoji: show single emoji with count
+        // - If 2 different emojis: show both
+        // - If more than 2: show first 2 + count of remaining
+        let uniqueReactions = reactionCounts
+        let maxVisible = 2
+        
+        if uniqueReactions.count <= maxVisible {
+            // Show all reactions (1 or 2 emojis)
+            for reaction in uniqueReactions {
+                let reactionView = createReactionView(
+                    emoji: reaction.reaction,
+                    count: reaction.count,
+                    reactedByMe: reaction.reactedByMe
+                )
+                reactionsContainer.addArrangedSubview(reactionView)
+            }
+        } else {
+            // More than 2 reactions: show first 2 + count of remaining
+            for reaction in uniqueReactions.prefix(maxVisible) {
+                let reactionView = createReactionView(
+                    emoji: reaction.reaction,
+                    count: reaction.count,
+                    reactedByMe: reaction.reactedByMe
+                )
+                reactionsContainer.addArrangedSubview(reactionView)
+            }
             
-            // Note: Tap gesture is already added in createReactionView for both group and 1-on-1 chats
-            // No need to add another tap gesture here
-            reactionsContainer.addArrangedSubview(reactionView)
+            // Add count label for remaining reactions (total count of all remaining emojis)
+            let remainingReactions = Array(uniqueReactions.suffix(uniqueReactions.count - maxVisible))
+            let totalRemainingCount = remainingReactions.reduce(0) { $0 + $1.count }
+            
+            let countLabel = UILabel()
+            countLabel.text = "+\(totalRemainingCount)"
+            countLabel.font = .systemFont(ofSize: 14, weight: .medium)
+            countLabel.textColor = .secondaryLabel
+            countLabel.textAlignment = .center
+            countLabel.translatesAutoresizingMaskIntoConstraints = false
+            reactionsContainer.addArrangedSubview(countLabel)
+            
+            NSLayoutConstraint.activate([
+                countLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+                countLabel.heightAnchor.constraint(equalToConstant: 20)
+            ])
         }
         
             // Update bottom constraints when reactions are shown

@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import CometChatSDK
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
@@ -29,6 +30,32 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         // Called when the scene has moved from an inactive state to an active state.
         // Use this method to restart any tasks that were paused (or not yet started) when the scene was inactive.
+        
+        // Backup session restoration check (in case AppDelegate check happened before window was ready)
+        checkAndRestoreSession()
+    }
+    
+    private func checkAndRestoreSession() {
+        // Only restore if we're currently showing the login screen
+        guard let window = window,
+              let rootVC = window.rootViewController,
+              rootVC is ViewController || (rootVC as? UINavigationController)?.topViewController is ViewController else {
+            // Already showing chats or other screen, don't interfere
+            return
+        }
+        
+        // Check if there's a logged-in user
+        if let loggedInUser = CometChat.getLoggedInUser() {
+            print("✅ SceneDelegate: Found existing session for user: \(loggedInUser.uid ?? "unknown")")
+            
+            // Restore session by navigating to ChatsViewController
+            let chatsVC = ChatsViewController()
+            let nav = UINavigationController(rootViewController: chatsVC)
+            
+            UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
+                window.rootViewController = nav
+            }, completion: nil)
+        }
     }
 
     func sceneWillResignActive(_ scene: UIScene) {

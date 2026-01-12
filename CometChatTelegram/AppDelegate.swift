@@ -34,6 +34,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                     
                     // 👉 IMPORTANT: Set login delegate AFTER init
                     CometChat.logindelegate = self
+                    
+                    // Check for existing session and restore if available
+                    self?.restoreSessionIfAvailable()
                 }
             },
             onError: { error in
@@ -57,7 +60,39 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // If any sessions were discarded while the application was not running, this will be called shortly after application:didFinishLaunchingWithOptions.
         // Use this method to release any resources that were specific to the discarded scenes, as they will not return.
     }
-
+    
+    // MARK: - Session Restoration
+    
+    private func restoreSessionIfAvailable() {
+        // Check if there's a logged-in user
+        if let loggedInUser = CometChat.getLoggedInUser() {
+            print("✅ Found existing session for user: \(loggedInUser.uid ?? "unknown")")
+            
+            // Restore session by navigating to ChatsViewController
+            DispatchQueue.main.async { [weak self] in
+                self?.navigateToChatsScreen()
+            }
+        } else {
+            print("ℹ️ No existing session found - user needs to login")
+        }
+    }
+    
+    private func navigateToChatsScreen() {
+        // Find the window and set root view controller to ChatsViewController
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let window = windowScene.windows.first else {
+            print("⚠️ Could not find window to restore session")
+            return
+        }
+        
+        let chatsVC = ChatsViewController()
+        let nav = UINavigationController(rootViewController: chatsVC)
+        
+        // Smooth transition to chats screen
+        UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
+            window.rootViewController = nav
+        }, completion: nil)
+    }
 
 }
 
@@ -73,6 +108,22 @@ extension AppDelegate: CometChatLoginDelegate {
 
     func onLogoutSuccess() {
         print("🚪 Delegate: Logout success")
+        // Navigate back to login screen after logout
+        navigateToLoginScreen()
+    }
+    
+    private func navigateToLoginScreen() {
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let window = windowScene.windows.first else {
+            return
+        }
+        
+        let loginVC = ViewController()
+        let nav = UINavigationController(rootViewController: loginVC)
+        
+        UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
+            window.rootViewController = nav
+        }, completion: nil)
     }
 
     func onLogoutFailure(_ exception: CometChatException) {

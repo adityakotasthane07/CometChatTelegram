@@ -42,6 +42,15 @@ class MainChatViewController: UIViewController,
     private var readReceipts: [Int: [User]] = [:] // messageId -> array of users who read the message
     private var latestOutgoingMessageId: Int? // Cached latest outgoing message ID for performance
     
+    // Mention feature - only for group chats
+    private var groupMembers: [User] = [] // Cached group members for mention autocomplete
+    private var mentionAutocompleteView: UITableView?
+    private var mentionAutocompleteHeightConstraint: NSLayoutConstraint?
+    private var currentMentionQuery: String = ""
+    private var mentionStartIndex: Int = 0 // Position of "@" in text
+    private var isShowingMentionAutocomplete: Bool = false
+    private var groupMembersRequest: GroupMembersRequest? // Store request to prevent deallocation
+    
     // Empty state view
     private let emptyStateView = UIView()
     private let emptyStateLabel = UILabel()
@@ -93,6 +102,15 @@ class MainChatViewController: UIViewController,
         setupTableView()
         setupEmptyState()
         setupGroupInfoButton() // Add info button for groups
+        
+        // Fetch group members for mention autocomplete (only for group chats)
+        if receiverType == .group {
+            print("🔍 [MENTIONS DEBUG] Setting up mentions for group chat")
+            fetchGroupMembersForMentions()
+        } else {
+            print("🔍 [MENTIONS DEBUG] Not a group chat, mentions disabled")
+        }
+        
         fetchMessageHistory()
         
         let tap = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard))
@@ -290,11 +308,19 @@ class MainChatViewController: UIViewController,
     }
     
     private func createTextMessage(text: String) -> TextMessage {
+        // Parse and format mentions in the text (for group chats)
+        let formattedText: String
+        if receiverType == .group {
+            formattedText = formatMentionsInText(text)
+        } else {
+            formattedText = text
+        }
+        
         let textMessage: TextMessage
         if let uid = receiverUid {
-            textMessage = TextMessage(receiverUid: uid, text: text, receiverType: .user)
+            textMessage = TextMessage(receiverUid: uid, text: formattedText, receiverType: .user)
         } else if let guid = receiverGuid {
-            textMessage = TextMessage(receiverUid: guid, text: text, receiverType: .group)
+            textMessage = TextMessage(receiverUid: guid, text: formattedText, receiverType: .group)
         } else {
             fatalError("No receiver UID or GUID available")
         }
@@ -951,12 +977,62 @@ class MainChatViewController: UIViewController,
     // MARK: - UITableViewDataSource
     
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        messages.count
+        // Handle mention autocomplete table view separately
+        if tableView.tag == 1001 {
+            let count = filterMembersForMention(query: currentMentionQuery).count
+            print("🔍 [MENTIONS DEBUG] numberOfRowsInSection for autocomplete: \(count)")
+            return count
+        }
+        return messages.count
     }
     
     func tableView(_ tableView: UITableView,
                    cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         
+        // Handle mention autocomplete table view
+        if tableView.tag == 1001 {
+            print("🔍 [MENTIONS DEBUG] cellForRowAt called for autocomplete at row: \(indexPath.row)")
+            let cell = tableView.dequeueReusableCell(withIdentifier: "MentionCell", for: indexPath)
+            let filteredMembers = filterMembersForMention(query: currentMentionQuery)
+            
+            print("🔍 [MENTIONS DEBUG] Filtered members count in cellForRowAt: \(filteredMembers.count)")
+            
+            // Reset cell to avoid reuse issues
+            cell.textLabel?.text = nil
+            cell.detailTextLabel?.text = nil
+            cell.imageView?.image = nil
+            cell.accessoryType = .none
+            cell.selectionStyle = .default
+            
+            if indexPath.row < filteredMembers.count {
+                let user = filteredMembers[indexPath.row]
+                let userName = user.name ?? user.uid ?? "Unknown"
+                print("🔍 [MENTIONS DEBUG] Configuring cell for user: \(userName)")
+                
+                // Configure cell with Instagram-style layout
+                cell.textLabel?.text = userName
+                cell.textLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+                cell.textLabel?.textColor = .label
+                
+                // Ensure imageView is properly configured for avatar with fixed size
+                let avatarSize: CGFloat = 44
+                cell.imageView?.layer.cornerRadius = avatarSize / 2
+                cell.imageView?.clipsToBounds = true
+                cell.imageView?.contentMode = .scaleAspectFill
+                
+                // Set fixed frame for avatar to ensure consistent size
+                cell.imageView?.frame = CGRect(x: 0, y: 0, width: avatarSize, height: avatarSize)
+                
+                // Load avatar
+                loadMentionAvatar(for: user, in: cell, size: avatarSize)
+            } else {
+                print("⚠️ [MENTIONS DEBUG] IndexPath row \(indexPath.row) out of bounds for \(filteredMembers.count) members")
+            }
+            
+            return cell
+        }
+        
+        // Main messages table view
         let cell = tableView.dequeueReusableCell(
             withIdentifier: MessageBubbleCell.identifier,
             for: indexPath
@@ -1038,6 +1114,24 @@ class MainChatViewController: UIViewController,
         
             return cell
         }
+    
+    // MARK: - UITableViewDelegate
+    
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        
+        // Handle mention autocomplete selection
+        if tableView.tag == 1001 {
+            let filteredMembers = filterMembersForMention(query: currentMentionQuery)
+            if indexPath.row < filteredMembers.count {
+                let user = filteredMembers[indexPath.row]
+                insertMention(user)
+            }
+            return
+        }
+        
+        // Main table view - no selection action needed (messages are not selectable)
+    }
         
     func tableView(_ tableView: UITableView, shouldShowMenuForRowAt indexPath: IndexPath) -> Bool {
         return false // We handle long press manually
@@ -1543,7 +1637,29 @@ class MainChatViewController: UIViewController,
             }
             
             messages[index] = updatedMessage
-            tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+            
+            // Use smooth animation for reaction updates instead of instant reload
+            // This prevents the glitch where message appears to duplicate
+            if let cell = tableView.cellForRow(at: IndexPath(row: index, section: 0)) as? MessageBubbleCell {
+                // Update the cell's message and reactions smoothly
+                let myUid = CometChat.getLoggedInUser()?.uid
+                let isOutgoing = updatedMessage.sender?.uid == myUid
+                let isLatestOutgoing = isOutgoing && (updatedMessage.id == latestOutgoingMessageId)
+                
+                UIView.performWithoutAnimation {
+                    cell.configure(
+                        message: updatedMessage,
+                        isOutgoing: isOutgoing,
+                        replyCount: replyCounts[updatedMessage.id] ?? 0,
+                        receiverType: receiverType,
+                        isLatestOutgoingMessage: isLatestOutgoing,
+                        readByUsers: (receiverType == .group) ? (readReceipts[updatedMessage.id] ?? []) : []
+                    )
+                }
+            } else {
+                // Cell not visible, just reload normally
+                tableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+            }
         }
     }
     
@@ -1926,6 +2042,12 @@ extension MainChatViewController: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         // Update immediately without delay for responsiveness
         updatePlaceholderVisibility()
+        
+        // Handle mention detection for group chats only
+        if receiverType == .group {
+            handleMentionDetection(in: textView)
+        }
+        
         // Use async to avoid blocking UI during typing
         DispatchQueue.main.async { [weak self] in
             self?.updateInputContainerHeight()
@@ -1935,6 +2057,431 @@ extension MainChatViewController: UITextViewDelegate {
     func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
         // Ensure immediate response when tapping text view
         return true
+    }
+}
+
+// MARK: - Mention Feature Implementation
+extension MainChatViewController {
+    
+    /// Fetches group members for mention autocomplete
+    private func fetchGroupMembersForMentions() {
+        guard let guid = receiverGuid else {
+            print("❌ [MENTIONS DEBUG] No receiverGuid available")
+            return
+        }
+        
+        print("🔍 [MENTIONS DEBUG] Fetching group members for GUID: \(guid)")
+        
+        // Store the request to prevent it from being deallocated
+        let builder = GroupMembersRequest.GroupMembersRequestBuilder(guid: guid)
+            .set(limit: 100)
+        
+        groupMembersRequest = builder.build()
+        
+        guard let request = groupMembersRequest else {
+            print("❌ [MENTIONS DEBUG] Failed to build GroupMembersRequest")
+            return
+        }
+        
+        print("🔍 [MENTIONS DEBUG] Request built, calling fetchNext...")
+        print("🔍 [MENTIONS DEBUG] Request GUID: \(request.guid ?? "nil"), Limit: \(request.limit)")
+        
+        request.fetchNext(onSuccess: { [weak self] members in
+            print("✅ [MENTIONS DEBUG] Received \(members.count) group members from API")
+            print("✅ [MENTIONS DEBUG] Group members details:")
+            for (index, member) in members.enumerated() {
+                let uid = member.uid ?? "nil"
+                let name = member.name ?? "nil"
+                print("   [\(index + 1)] UID: \(uid), Name: \(name), Scope: \(member.scope)")
+            }
+            
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    print("⚠️ [MENTIONS DEBUG] Self is nil in success callback")
+                    return
+                }
+                
+                // Fetch User objects for all members
+                let memberUids = members.compactMap { $0.uid }
+                print("🔍 [MENTIONS DEBUG] Fetching User objects for \(memberUids.count) member UIDs")
+                
+                guard !memberUids.isEmpty else {
+                    print("⚠️ [MENTIONS DEBUG] No member UIDs to fetch")
+                    return
+                }
+                
+                var fetchedUsers: [User] = []
+                let dispatchGroup = DispatchGroup()
+                
+                for uid in memberUids {
+                    dispatchGroup.enter()
+                    CometChat.getUser(UID: uid, onSuccess: { user in
+                        if let user = user {
+                            fetchedUsers.append(user)
+                            print("✅ [MENTIONS DEBUG] Fetched user: \(user.name ?? user.uid ?? "Unknown")")
+                        } else {
+                            print("⚠️ [MENTIONS DEBUG] User object is nil for UID: \(uid)")
+                        }
+                        dispatchGroup.leave()
+                    }, onError: { error in
+                        print("⚠️ [MENTIONS DEBUG] Failed to fetch user \(uid): \(error?.errorDescription ?? "Unknown")")
+                        dispatchGroup.leave()
+                    })
+                }
+                
+                dispatchGroup.notify(queue: .main) {
+                    self.groupMembers = fetchedUsers
+                    print("✅ [MENTIONS DEBUG] Successfully fetched \(fetchedUsers.count) User objects for mention autocomplete")
+                    if !fetchedUsers.isEmpty {
+                        print("🔍 [MENTIONS DEBUG] Group members: \(fetchedUsers.map { $0.name ?? $0.uid ?? "Unknown" })")
+                    } else {
+                        print("⚠️ [MENTIONS DEBUG] No users were fetched - autocomplete will be empty")
+                    }
+                }
+            }
+        }, onError: { [weak self] error in
+            print("❌ [MENTIONS DEBUG] Failed to fetch group members")
+            if let error = error {
+                print("❌ [MENTIONS DEBUG] Error code: \(error.errorCode)")
+                print("❌ [MENTIONS DEBUG] Error description: \(error.errorDescription)")
+            } else {
+                print("❌ [MENTIONS DEBUG] Unknown error")
+            }
+        })
+    }
+    
+    /// Detects "@" symbol and shows mention autocomplete
+    private func handleMentionDetection(in textView: UITextView) {
+        guard let text = textView.text,
+              let selectedRange = textView.selectedTextRange else {
+            print("🔍 [MENTIONS DEBUG] No text or selectedRange, hiding autocomplete")
+            hideMentionAutocomplete()
+            return
+        }
+        
+        let cursorPosition = textView.offset(from: textView.beginningOfDocument, to: selectedRange.start)
+        let textBeforeCursor = String(text.prefix(cursorPosition))
+        
+        print("🔍 [MENTIONS DEBUG] Text before cursor: '\(textBeforeCursor)'")
+        
+        // Find the last "@" symbol before cursor
+        if let atIndex = textBeforeCursor.lastIndex(of: "@") {
+            let indexAfterAt = textBeforeCursor.index(after: atIndex)
+            let textAfterAt = String(textBeforeCursor[indexAfterAt...])
+            
+            print("🔍 [MENTIONS DEBUG] Found @ symbol, text after @: '\(textAfterAt)'")
+            
+            // Check if there's a space or newline after @ (mention is complete)
+            if textAfterAt.contains(" ") || textAfterAt.contains("\n") {
+                print("🔍 [MENTIONS DEBUG] Space/newline found after @, hiding autocomplete")
+                hideMentionAutocomplete()
+                return
+            }
+            
+            // Get the query string after "@"
+            let query = textAfterAt.lowercased()
+            mentionStartIndex = textBeforeCursor.distance(from: textBeforeCursor.startIndex, to: atIndex)
+            currentMentionQuery = query
+            
+            print("🔍 [MENTIONS DEBUG] Showing autocomplete with query: '\(query)'")
+            // Show autocomplete
+            showMentionAutocomplete(with: query)
+        } else {
+            print("🔍 [MENTIONS DEBUG] No @ symbol found, hiding autocomplete")
+            hideMentionAutocomplete()
+        }
+    }
+    
+    /// Shows mention autocomplete table view
+    private func showMentionAutocomplete(with query: String) {
+        print("🔍 [MENTIONS DEBUG] showMentionAutocomplete called with query: '\(query)'")
+        let filteredMembers = filterMembersForMention(query: query)
+        print("🔍 [MENTIONS DEBUG] Filtered members count: \(filteredMembers.count)")
+        
+        guard !filteredMembers.isEmpty else {
+            print("⚠️ [MENTIONS DEBUG] No filtered members, hiding autocomplete")
+            hideMentionAutocomplete()
+            return
+        }
+        
+        if mentionAutocompleteView == nil {
+            print("🔍 [MENTIONS DEBUG] Autocomplete view is nil, setting up...")
+            setupMentionAutocompleteView()
+        }
+        
+        guard let autocompleteView = mentionAutocompleteView else {
+            print("❌ [MENTIONS DEBUG] Failed to create autocomplete view")
+            return
+        }
+        
+        isShowingMentionAutocomplete = true
+        autocompleteView.isHidden = false
+        autocompleteView.reloadData()
+        
+        print("🔍 [MENTIONS DEBUG] Autocomplete view is now visible: \(!autocompleteView.isHidden)")
+        
+        // Update height constraint based on number of results (max 5 visible, min 1)
+        let rowCount = min(max(filteredMembers.count, 1), 5)
+        let rowHeight: CGFloat = 60
+        let totalHeight = CGFloat(rowCount) * rowHeight
+        mentionAutocompleteHeightConstraint?.constant = totalHeight
+        
+        print("🔍 [MENTIONS DEBUG] Setting autocomplete height to: \(totalHeight)")
+        
+        UIView.animate(withDuration: 0.2) {
+            self.view.layoutIfNeeded()
+        }
+    }
+    
+    /// Hides mention autocomplete
+    private func hideMentionAutocomplete() {
+        guard isShowingMentionAutocomplete else { return }
+        isShowingMentionAutocomplete = false
+        mentionAutocompleteView?.isHidden = true
+        mentionAutocompleteHeightConstraint?.constant = 0
+        
+        UIView.animate(withDuration: 0.2) {
+            self.view.layoutIfNeeded()
+        }
+    }
+    
+    /// Filters group members based on mention query
+    private func filterMembersForMention(query: String) -> [User] {
+        print("🔍 [MENTIONS DEBUG] filterMembersForMention called with query: '\(query)'")
+        print("🔍 [MENTIONS DEBUG] Total group members available: \(groupMembers.count)")
+        
+        guard !groupMembers.isEmpty else {
+            print("⚠️ [MENTIONS DEBUG] groupMembers array is empty!")
+            return []
+        }
+        
+        let currentUserId = CometChat.getLoggedInUser()?.uid
+        print("🔍 [MENTIONS DEBUG] Current user ID: \(currentUserId ?? "nil")")
+        
+        if query.isEmpty {
+            // Show all members except current user
+            let filtered = groupMembers.filter { $0.uid != currentUserId }
+            print("🔍 [MENTIONS DEBUG] Query empty, returning \(filtered.count) members (excluding current user)")
+            return filtered
+        } else {
+            // Filter by name or uid
+            let filtered = groupMembers.filter { member in
+                guard member.uid != currentUserId else { return false }
+                let name = (member.name ?? "").lowercased()
+                let uid = (member.uid ?? "").lowercased()
+                return name.contains(query) || uid.contains(query)
+            }
+            print("🔍 [MENTIONS DEBUG] Query '\(query)', returning \(filtered.count) filtered members")
+            return filtered
+        }
+    }
+    
+    /// Sets up mention autocomplete table view
+    private func setupMentionAutocompleteView() {
+        print("🔍 [MENTIONS DEBUG] Setting up mention autocomplete view")
+        let tableView = UITableView()
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.delegate = self
+        tableView.dataSource = self
+        tableView.backgroundColor = .systemBackground
+        tableView.layer.cornerRadius = 12
+        tableView.layer.shadowColor = UIColor.black.cgColor
+        tableView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        tableView.layer.shadowRadius = 8
+        tableView.layer.shadowOpacity = 0.15
+        tableView.separatorStyle = .singleLine
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 60, bottom: 0, right: 0)
+        tableView.rowHeight = 60
+        tableView.isScrollEnabled = true
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "MentionCell")
+        tableView.tag = 1001 // Tag to identify mention autocomplete table view
+        
+        view.addSubview(tableView)
+        print("🔍 [MENTIONS DEBUG] Autocomplete table view added to view hierarchy")
+        
+        mentionAutocompleteHeightConstraint = tableView.heightAnchor.constraint(equalToConstant: 0)
+        
+        NSLayoutConstraint.activate([
+            tableView.leadingAnchor.constraint(equalTo: messageInputContainer.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: messageInputContainer.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: messageInputContainer.topAnchor, constant: -8),
+            mentionAutocompleteHeightConstraint!
+        ])
+        
+        mentionAutocompleteView = tableView
+        tableView.isHidden = true
+        print("✅ [MENTIONS DEBUG] Autocomplete view setup complete, initially hidden")
+    }
+    
+    /// Loads avatar for mention autocomplete cell with fixed size
+    private func loadMentionAvatar(for user: User, in cell: UITableViewCell, size: CGFloat) {
+        guard let avatarUrl = user.avatar, !avatarUrl.isEmpty else {
+            // Show initials as fallback
+            let initials = String((user.name ?? user.uid ?? "?").prefix(1).uppercased())
+            cell.imageView?.image = createAvatarImage(text: initials, size: size)
+            cell.imageView?.layer.cornerRadius = size / 2
+            cell.imageView?.clipsToBounds = true
+            cell.imageView?.contentMode = .scaleAspectFill
+            // Set fixed frame
+            cell.imageView?.frame = CGRect(x: 0, y: 0, width: size, height: size)
+            return
+        }
+        
+        // Try to load as URL
+        if let url = URL(string: avatarUrl) {
+            URLSession.shared.dataTask(with: url) { [weak cell] data, response, error in
+                guard let data = data,
+                      error == nil,
+                      let image = UIImage(data: data) else {
+                    // Fallback to initials on error
+                    DispatchQueue.main.async {
+                        let initials = String((user.name ?? user.uid ?? "?").prefix(1).uppercased())
+                        cell?.imageView?.image = self.createAvatarImage(text: initials, size: size)
+                        cell?.imageView?.layer.cornerRadius = size / 2
+                        cell?.imageView?.clipsToBounds = true
+                        cell?.imageView?.contentMode = .scaleAspectFill
+                        cell?.imageView?.frame = CGRect(x: 0, y: 0, width: size, height: size)
+                    }
+                    return
+                }
+                
+                DispatchQueue.main.async {
+                    // Resize image to fixed size to ensure consistency
+                    let resizedImage = self.resizeImage(image, to: CGSize(width: size, height: size))
+                    cell?.imageView?.image = resizedImage
+                    cell?.imageView?.layer.cornerRadius = size / 2
+                    cell?.imageView?.clipsToBounds = true
+                    cell?.imageView?.contentMode = .scaleAspectFill
+                    cell?.imageView?.frame = CGRect(x: 0, y: 0, width: size, height: size)
+                    cell?.setNeedsLayout()
+                }
+            }.resume()
+        } else if FileManager.default.fileExists(atPath: avatarUrl) {
+            // Try as local file path
+            if let image = UIImage(contentsOfFile: avatarUrl) {
+                let resizedImage = resizeImage(image, to: CGSize(width: size, height: size))
+                cell.imageView?.image = resizedImage
+                cell.imageView?.layer.cornerRadius = size / 2
+                cell.imageView?.clipsToBounds = true
+                cell.imageView?.contentMode = .scaleAspectFill
+                cell.imageView?.frame = CGRect(x: 0, y: 0, width: size, height: size)
+            }
+        } else {
+            // Fallback to initials
+            let initials = String((user.name ?? user.uid ?? "?").prefix(1).uppercased())
+            cell.imageView?.image = createAvatarImage(text: initials, size: size)
+            cell.imageView?.layer.cornerRadius = size / 2
+            cell.imageView?.clipsToBounds = true
+            cell.imageView?.contentMode = .scaleAspectFill
+            cell.imageView?.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        }
+    }
+    
+    /// Resizes an image to a specific size
+    private func resizeImage(_ image: UIImage, to size: CGSize) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+    
+    /// Creates avatar image with initials
+    private func createAvatarImage(text: String, size: CGFloat) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { context in
+            // Draw circle background with random color
+            let rect = CGRect(origin: .zero, size: CGSize(width: size, height: size))
+            let colors: [UIColor] = [.systemBlue, .systemGreen, .systemOrange, .systemPurple, .systemPink, .systemRed, .systemTeal]
+            let color = colors[abs(text.hashValue) % colors.count]
+            color.setFill()
+            context.cgContext.fillEllipse(in: rect)
+            
+            // Draw text
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: size * 0.4, weight: .semibold),
+                .foregroundColor: UIColor.white
+            ]
+            let attributedString = NSAttributedString(string: text, attributes: attributes)
+            let textSize = attributedString.size()
+            let textRect = CGRect(
+                x: (size - textSize.width) / 2,
+                y: (size - textSize.height) / 2,
+                width: textSize.width,
+                height: textSize.height
+            )
+            attributedString.draw(in: textRect)
+        }
+    }
+    
+    /// Formats mentions in text using CometChat's format: <@uid:USER_UID>
+    private func formatMentionsInText(_ text: String) -> String {
+        var formattedText = text
+        let pattern = "@([A-Za-z0-9_]+)"
+        
+        do {
+            let regex = try NSRegularExpression(pattern: pattern, options: [])
+            let nsString = text as NSString
+            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsString.length))
+            
+            // Process matches in reverse order to maintain correct indices
+            for match in matches.reversed() {
+                let mentionText = nsString.substring(with: match.range(at: 1)) // Get text after @
+                
+                // Find matching user by name or uid
+                if let user = groupMembers.first(where: { member in
+                    let name = (member.name ?? "").lowercased()
+                    let uid = (member.uid ?? "").lowercased()
+                    return name == mentionText.lowercased() || uid == mentionText.lowercased()
+                }), let uid = user.uid {
+                    // Replace @username with <@uid:USER_UID>
+                    let replacement = "<@uid:\(uid)>"
+                    formattedText = (formattedText as NSString).replacingCharacters(in: match.range, with: replacement)
+                }
+            }
+        } catch {
+            print("⚠️ [MENTIONS] Error formatting mentions: \(error)")
+        }
+        
+        return formattedText
+    }
+    
+    /// Inserts mention into text view at current cursor position
+    private func insertMention(_ user: User) {
+        let textView = messageTextView
+        guard let selectedRange = textView.selectedTextRange,
+              let text = textView.text else { return }
+        
+        let cursorPosition = textView.offset(from: textView.beginningOfDocument, to: selectedRange.start)
+        let textBeforeCursor = String(text.prefix(cursorPosition))
+        
+        // Find the @ symbol position
+        guard let atIndex = textBeforeCursor.lastIndex(of: "@") else {
+            hideMentionAutocomplete()
+            return
+        }
+        
+        let mentionStartPos = textBeforeCursor.distance(from: textBeforeCursor.startIndex, to: atIndex)
+        let textAfterAt = String(textBeforeCursor[textBeforeCursor.index(after: atIndex)...])
+        
+        // Calculate range to replace (from @ to cursor)
+        let rangeToReplace = NSRange(location: mentionStartPos, length: cursorPosition - mentionStartPos)
+        
+        // Get mention display name (prefer name, fallback to uid)
+        let mentionName = user.name ?? user.uid ?? "Unknown"
+        
+        // Replace @query with @mentionName
+        let newText = (text as NSString).replacingCharacters(in: rangeToReplace, with: "@\(mentionName) ")
+        
+        // Update text view
+        textView.text = newText
+        
+        // Move cursor after the inserted mention
+        if let newCursorPosition = textView.position(from: textView.beginningOfDocument, offset: mentionStartPos + mentionName.count + 2) {
+            textView.selectedTextRange = textView.textRange(from: newCursorPosition, to: newCursorPosition)
+        }
+        
+        hideMentionAutocomplete()
+        updatePlaceholderVisibility()
     }
 }
 
