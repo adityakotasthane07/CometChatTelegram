@@ -40,11 +40,23 @@ class ChatsViewController: UIViewController, UITableViewDataSource, UITableViewD
     // MARK: - UI Setup
 
     private func setupNavigationBar() {
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+        // New Chat button (right side)
+        let newChatButton = UIBarButtonItem(
             barButtonSystemItem: .add,
             target: self,
             action: #selector(newChatTapped)
         )
+        navigationItem.rightBarButtonItem = newChatButton
+        
+        // Logout button (left top) with CometChat primary color
+        let logoutButton = UIBarButtonItem(
+            title: "Logout",
+            style: .plain,
+            target: self,
+            action: #selector(logoutButtonTapped)
+        )
+        logoutButton.tintColor = .systemIndigo
+        navigationItem.leftBarButtonItem = logoutButton
     }
 
     private func setupTableView() {
@@ -130,6 +142,77 @@ class ChatsViewController: UIViewController, UITableViewDataSource, UITableViewD
     @objc private func newChatTapped() {
         let vc = NewChatViewController()
         navigationController?.pushViewController(vc, animated: true)
+    }
+    
+    @objc private func logoutButtonTapped() {
+        showLogoutConfirmation()
+    }
+    
+    private func showLogoutConfirmation() {
+        let alert = UIAlertController(
+            title: "Logout",
+            message: "Do you want to logout?",
+            preferredStyle: .alert
+        )
+        
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Logout", style: .destructive) { [weak self] _ in
+            self?.performLogout()
+        })
+        
+        present(alert, animated: true)
+    }
+    
+    private func performLogout() {
+        // Animate logout - fade and scale down
+        UIView.animate(withDuration: 0.3, animations: {
+            self.view.alpha = 0
+            self.view.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
+        }) { [weak self] _ in
+            self?.executeLogout()
+        }
+    }
+    
+    private func executeLogout() {
+        CometChat.logout(
+            onSuccess: { [weak self] _ in
+                print("Logout success")
+                DispatchQueue.main.async {
+                    self?.navigateToLogin()
+                }
+            },
+            onError: { [weak self] error in
+                print("Logout failed: \(error.errorDescription)")
+                DispatchQueue.main.async {
+                    // Even if logout fails, navigate to login
+                    self?.navigateToLogin()
+                }
+            }
+        )
+    }
+    
+    private func navigateToLogin() {
+        // Find the window to ensure we can set the root view controller
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let window = windowScene.windows.first else {
+            return
+        }
+        
+        // Create a fresh login screen
+        let loginVC = ViewController()
+        let nav = UINavigationController(rootViewController: loginVC)
+        nav.modalPresentationStyle = .fullScreen
+        
+        // Dismiss this view controller's modal presentation (the navigation controller)
+        // Then set the window's root to the login screen
+        dismiss(animated: false) {
+            // After dismissal, set the new root with animation
+            DispatchQueue.main.async {
+                UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
+                    window.rootViewController = nav
+                }, completion: nil)
+            }
+        }
     }
 
     // MARK: - UITableViewDataSource
