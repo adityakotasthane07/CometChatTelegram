@@ -368,14 +368,14 @@ class GroupInfoViewController: UIViewController {
         cell.imageView?.layer.cornerRadius = avatarSize / 2
         cell.imageView?.clipsToBounds = true
         
-        // Get user from cache
+        // Get user from cache - use whatever URL comes from server
         if let uid = member.uid, let user = memberUsers[uid], let avatarUrl = user.avatar, !avatarUrl.isEmpty {
-            if avatarUrl.hasPrefix("http://") || avatarUrl.hasPrefix("https://") {
-                if let url = URL(string: avatarUrl) {
-                    loadMemberAvatar(url: url, imageView: cell.imageView, memberName: memberName, size: avatarSize)
-                    return
-                }
+            // Try to load as URL first
+            if let url = URL(string: avatarUrl) {
+                loadMemberAvatar(url: url, imageView: cell.imageView, memberName: memberName, size: avatarSize)
+                return
             } else if FileManager.default.fileExists(atPath: avatarUrl) {
+                // Try as local file path
                 if let image = UIImage(contentsOfFile: avatarUrl) {
                     cell.imageView?.image = image
                     return
@@ -431,16 +431,11 @@ class GroupInfoViewController: UIViewController {
         groupInitialLabel.text = initial
         groupNameLabel.text = groupName
         
-        // Load group icon if available
+        // Load group icon if available - use whatever URL comes from server
         if let iconUrl = group.icon, !iconUrl.isEmpty {
-            // Check if it's a URL or file path
-            if iconUrl.hasPrefix("http://") || iconUrl.hasPrefix("https://") {
-                if let url = URL(string: iconUrl) {
-                    loadGroupIcon(from: url)
-                } else {
-                    groupImageView.isHidden = true
-                    groupInitialLabel.isHidden = false
-                }
+            // Try to load as URL first
+            if let url = URL(string: iconUrl) {
+                loadGroupIcon(from: url)
             } else if FileManager.default.fileExists(atPath: iconUrl) {
                 // Local file path
                 if let image = UIImage(contentsOfFile: iconUrl) {

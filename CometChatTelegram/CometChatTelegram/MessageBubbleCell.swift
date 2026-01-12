@@ -36,6 +36,9 @@ class MessageBubbleCell: UITableViewCell {
     private let replyCountButton = UIButton(type: .system)
     private let threadReplyButton = UIButton(type: .system) // Button to view thread for replied messages
     private let editedLabel = UILabel() // Label for edited messages
+    private let seenIndicatorView = SeenIndicatorView() // Instagram-style "seen by" indicator for group messages
+    private let senderAvatarImageView = UIImageView() // Sender avatar for incoming group messages (Instagram-style)
+    private let senderAvatarInitialsLabel = UILabel() // Fallback initials for sender avatar
     
     var onLongPress: ((BaseMessage) -> Void)?
     var onReplyCountTap: ((BaseMessage) -> Void)?
@@ -45,6 +48,7 @@ class MessageBubbleCell: UITableViewCell {
     var onThreadReplyTap: ((BaseMessage) -> Void)? // Callback when thread reply button is tapped
     var onSwipeToReply: ((BaseMessage) -> Void)? // Callback when swipe-to-reply is triggered
     var onReplyHeaderTap: ((BaseMessage) -> Void)? // Callback when reply header is tapped (scroll to original)
+    var onReactionInfoTap: ((BaseMessage) -> Void)? // Callback when reaction bubble is tapped (show reaction info)
     
     // Swipe-to-reply components
     private let swipeContainerView = UIView() // Container that holds all message content
@@ -65,6 +69,18 @@ class MessageBubbleCell: UITableViewCell {
     private var reactionsBottomConstraint: NSLayoutConstraint!
     private var threadReplyBottomConstraint: NSLayoutConstraint!
     private var editedLabelBottomConstraint: NSLayoutConstraint!
+    private var seenIndicatorBottomConstraint: NSLayoutConstraint!
+    private var seenIndicatorTopToEditedConstraint: NSLayoutConstraint!
+    private var seenIndicatorTopToThreadReplyConstraint: NSLayoutConstraint!
+    private var seenIndicatorTopToReplyCountConstraint: NSLayoutConstraint!
+    private var seenIndicatorTopToBubbleConstraint: NSLayoutConstraint!
+    private var senderAvatarLeadingConstraint: NSLayoutConstraint!
+    private var senderAvatarTrailingConstraint: NSLayoutConstraint!
+    private var senderAvatarWidthConstraint: NSLayoutConstraint!
+    private var senderAvatarHeightConstraint: NSLayoutConstraint!
+    private var senderAvatarCenterYConstraint: NSLayoutConstraint!
+    private var bubbleLeadingWithAvatarConstraint: NSLayoutConstraint?
+    private var bubbleLeadingWithoutAvatarConstraint: NSLayoutConstraint?
     private var threadReplyTopToReplyCountConstraint: NSLayoutConstraint!
     private var threadReplyTopToBubbleConstraint: NSLayoutConstraint!
     private var editedLabelTopToThreadReplyConstraint: NSLayoutConstraint!
@@ -92,6 +108,9 @@ class MessageBubbleCell: UITableViewCell {
     private var loadedMediaId: Int?
     private var message: BaseMessage?
     private var isOutgoing: Bool = false
+    private var receiverType: CometChat.ReceiverType = .user
+    private var isLatestOutgoingMessage: Bool = false
+    private var readByUsers: [User] = []
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -138,7 +157,7 @@ class MessageBubbleCell: UITableViewCell {
         // Reactions container - positioned parallel to message (side by side)
         reactionsContainer.translatesAutoresizingMaskIntoConstraints = false
         reactionsContainer.axis = .horizontal
-        reactionsContainer.spacing = 4
+        reactionsContainer.spacing = 6 // Increased spacing for better multi-emoji display
         reactionsContainer.alignment = .center
         reactionsContainer.distribution = .fill
         reactionsContainer.backgroundColor = .clear
@@ -308,17 +327,64 @@ class MessageBubbleCell: UITableViewCell {
         fileSizeLabel.font = .systemFont(ofSize: 12)
         fileSizeLabel.textColor = .secondaryLabel
         fileContainerView.addSubview(fileSizeLabel)
+        
+        // Seen indicator view (Instagram-style "seen by" for group messages)
+        seenIndicatorView.translatesAutoresizingMaskIntoConstraints = false
+        seenIndicatorView.isHidden = true
+        swipeContainerView.addSubview(seenIndicatorView)
+        
+        // Sender avatar view (Instagram-style for incoming group messages)
+        senderAvatarImageView.translatesAutoresizingMaskIntoConstraints = false
+        senderAvatarImageView.contentMode = .scaleAspectFill
+        senderAvatarImageView.clipsToBounds = true
+        senderAvatarImageView.layer.cornerRadius = 16 // 32pt / 2
+        senderAvatarImageView.layer.borderWidth = 1.5
+        senderAvatarImageView.layer.borderColor = UIColor.systemBackground.cgColor
+        senderAvatarImageView.backgroundColor = .systemGray5
+        senderAvatarImageView.isHidden = true
+        swipeContainerView.addSubview(senderAvatarImageView)
+        
+        // Sender avatar initials label (fallback) - positioned behind image
+        senderAvatarInitialsLabel.translatesAutoresizingMaskIntoConstraints = false
+        senderAvatarInitialsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        senderAvatarInitialsLabel.textColor = .label
+        senderAvatarInitialsLabel.textAlignment = .center
+        senderAvatarInitialsLabel.backgroundColor = .systemGray4
+        senderAvatarInitialsLabel.layer.cornerRadius = 16
+        senderAvatarInitialsLabel.clipsToBounds = true
+        senderAvatarImageView.insertSubview(senderAvatarInitialsLabel, at: 0) // Behind image
+        
+        // Constrain initials label to fill image view
+        NSLayoutConstraint.activate([
+            senderAvatarInitialsLabel.topAnchor.constraint(equalTo: senderAvatarImageView.topAnchor),
+            senderAvatarInitialsLabel.leadingAnchor.constraint(equalTo: senderAvatarImageView.leadingAnchor),
+            senderAvatarInitialsLabel.trailingAnchor.constraint(equalTo: senderAvatarImageView.trailingAnchor),
+            senderAvatarInitialsLabel.bottomAnchor.constraint(equalTo: senderAvatarImageView.bottomAnchor)
+        ])
 
         // Bubble constraints now relative to swipeContainerView (not contentView)
         leadingConstraint = bubbleView.leadingAnchor.constraint(equalTo: swipeContainerView.leadingAnchor, constant: 16)
         trailingConstraint = bubbleView.trailingAnchor.constraint(equalTo: swipeContainerView.trailingAnchor, constant: -16)
         
-        // Reactions container constraints - positioned parallel to message (bubble, image, or file)
-        // For outgoing (right side): reactions on left (trailing constraint)
-        // For incoming (left side): reactions on right (leading constraint)
-        // Will be updated based on message type (text uses bubbleView, image uses mediaImageView, file uses bubbleView)
+        // Sender avatar constraints
+        senderAvatarWidthConstraint = senderAvatarImageView.widthAnchor.constraint(equalToConstant: 32)
+        senderAvatarHeightConstraint = senderAvatarImageView.heightAnchor.constraint(equalToConstant: 32)
+        senderAvatarLeadingConstraint = senderAvatarImageView.leadingAnchor.constraint(equalTo: swipeContainerView.leadingAnchor, constant: 16)
+        senderAvatarCenterYConstraint = senderAvatarImageView.centerYAnchor.constraint(equalTo: bubbleView.centerYAnchor)
+        
+        // Bubble leading constraints - with and without avatar (for incoming group messages)
+        bubbleLeadingWithAvatarConstraint = bubbleView.leadingAnchor.constraint(equalTo: senderAvatarImageView.trailingAnchor, constant: 8)
+        bubbleLeadingWithoutAvatarConstraint = bubbleView.leadingAnchor.constraint(equalTo: swipeContainerView.leadingAnchor, constant: 16)
+        
+        // Reactions container constraints
+        // For group chats: Instagram-style (floating over bubble, bottom-right)
+        // For 1-on-1 chats: Parallel to message (existing behavior)
+        // Will be updated in configure() based on receiverType
         reactionsLeadingConstraint = reactionsContainer.leadingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: 4)
         reactionsTrailingConstraint = reactionsContainer.trailingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: -4)
+        
+        // Note: Instagram-style bottom/trailing constraints will be added dynamically in configure()
+        // to avoid conflicts with parallel positioning
         
         // Additional constraints for media images (created dynamically when needed)
         reactionsLeadingToImageConstraint = nil
@@ -496,10 +562,30 @@ class MessageBubbleCell: UITableViewCell {
         threadReplyBottomConstraint.priority = UILayoutPriority(999)
         editedLabelBottomConstraint.priority = UILayoutPriority(999)
         
+        // Seen indicator constraints - positioned below edited label, thread reply, reply count, or bubble
+        seenIndicatorTopToEditedConstraint = seenIndicatorView.topAnchor.constraint(equalTo: editedLabel.bottomAnchor, constant: 4)
+        seenIndicatorTopToThreadReplyConstraint = seenIndicatorView.topAnchor.constraint(equalTo: threadReplyButton.bottomAnchor, constant: 4)
+        seenIndicatorTopToReplyCountConstraint = seenIndicatorView.topAnchor.constraint(equalTo: replyCountButton.bottomAnchor, constant: 4)
+        seenIndicatorTopToBubbleConstraint = seenIndicatorView.topAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: 4)
+        seenIndicatorBottomConstraint = seenIndicatorView.bottomAnchor.constraint(equalTo: swipeContainerView.bottomAnchor, constant: -4)
+        
+        // Initially inactive
+        seenIndicatorTopToEditedConstraint.isActive = false
+        seenIndicatorTopToThreadReplyConstraint.isActive = false
+        seenIndicatorTopToReplyCountConstraint.isActive = false
+        seenIndicatorTopToBubbleConstraint.isActive = false
+        seenIndicatorBottomConstraint.isActive = false
+        
+        // Seen indicator trailing constraint (aligned to trailing edge for outgoing messages)
+        NSLayoutConstraint.activate([
+            seenIndicatorView.trailingAnchor.constraint(equalTo: swipeContainerView.trailingAnchor, constant: -16)
+        ])
+        
         // Set priorities - use high priority but not required to allow flexibility
         replyButtonBottomConstraint.priority = UILayoutPriority(999)
         bubbleBottomConstraint.priority = UILayoutPriority(999)
         reactionsBottomConstraint.priority = UILayoutPriority(999)
+        seenIndicatorBottomConstraint.priority = UILayoutPriority(999)
         
         // Initially use bubble bottom constraint (when reply button is hidden)
         bubbleBottomConstraint.isActive = true
@@ -627,7 +713,8 @@ class MessageBubbleCell: UITableViewCell {
             // Update bottom constraints
             let hasThreadReply = !threadReplyButton.isHidden
             let hasEdited = !editedLabel.isHidden
-            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: true, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            let hasSeenIndicator = !seenIndicatorView.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: true, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
             
             // Update thread reply and edited label positions if visible
             if hasThreadReply, let message = message {
@@ -642,7 +729,8 @@ class MessageBubbleCell: UITableViewCell {
             // Update bottom constraints
             let hasThreadReply = !threadReplyButton.isHidden
             let hasEdited = !editedLabel.isHidden
-            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: false, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            let hasSeenIndicator = !seenIndicatorView.isHidden
+            updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: false, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
             
             // Update thread reply and edited label positions if visible
             if hasThreadReply, let message = message {
@@ -660,10 +748,10 @@ class MessageBubbleCell: UITableViewCell {
     }
     
     func highlightMessage() {
-        // Very prominent highlight effect - highly visible
+        // Prominent highlight effect with refined border width
         UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.8, options: .curveEaseOut) {
-            // Very thick border for maximum visibility
-            self.bubbleView.layer.borderWidth = 5
+            // Refined border width for a nicer look
+            self.bubbleView.layer.borderWidth = 2.5
             self.bubbleView.layer.borderColor = UIColor.systemBlue.cgColor
             // Larger scale for prominence
             self.bubbleView.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
@@ -701,7 +789,8 @@ class MessageBubbleCell: UITableViewCell {
             let hasReplyCount = !replyCountButton.isHidden
             let hasThreadReply = !threadReplyButton.isHidden
             let hasEdited = !editedLabel.isHidden
-            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            let hasSeenIndicator = !seenIndicatorView.isHidden
+            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
             return
         }
         
@@ -716,36 +805,41 @@ class MessageBubbleCell: UITableViewCell {
             let hasReplyCount = !replyCountButton.isHidden
             let hasThreadReply = !threadReplyButton.isHidden
             let hasEdited = !editedLabel.isHidden
-            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            let hasSeenIndicator = !seenIndicatorView.isHidden
+            updateBottomConstraints(hasReactions: false, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
             return
         }
         
         reactionsContainer.isHidden = false
-        reactionsHeightConstraint.constant = 20 // Small height for reactions (just emoji size)
+        reactionsHeightConstraint.constant = 24 // Height for reactions (emoji + padding)
         reactionsHeightConstraint.priority = UILayoutPriority(999) // Required when visible
         
-        // Create reaction views for each reaction count (only one emoji per message)
-        if let firstReaction = reactionCounts.first {
-            let reactionView = createReactionView(emoji: firstReaction.reaction, count: firstReaction.count, reactedByMe: firstReaction.reactedByMe)
+        // Create reaction views for ALL reactions (Instagram/Telegram style - multiple emojis visible)
+        // Display all unique emojis simultaneously
+        for reaction in reactionCounts {
+            let reactionView = createReactionView(
+                emoji: reaction.reaction,
+                count: reaction.count,
+                reactedByMe: reaction.reactedByMe
+            )
             
-            // Add tap gesture to reaction
-            let tapGesture = UITapGestureRecognizer(target: self, action: #selector(reactionTapped))
-            reactionView.addGestureRecognizer(tapGesture)
-            reactionView.isUserInteractionEnabled = true
-            
+            // Note: Tap gesture is already added in createReactionView for both group and 1-on-1 chats
+            // No need to add another tap gesture here
             reactionsContainer.addArrangedSubview(reactionView)
         }
         
-        // Update bottom constraints when reactions are shown
-        let hasReplyCount = !replyCountButton.isHidden
-        let hasThreadReply = !threadReplyButton.isHidden
-        let hasEdited = !editedLabel.isHidden
-        updateBottomConstraints(hasReactions: true, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited)
+            // Update bottom constraints when reactions are shown
+            let hasReplyCount = !replyCountButton.isHidden
+            let hasThreadReply = !threadReplyButton.isHidden
+            let hasEdited = !editedLabel.isHidden
+            let hasSeenIndicator = !seenIndicatorView.isHidden
+            updateBottomConstraints(hasReactions: true, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
     }
     
     @objc private func reactionTapped() {
         guard let message = message else { return }
-        onReactionTap?(message)
+        // Use the same reaction info handler for consistency
+        showReactionInfo(for: message)
     }
     
     @objc private func mediaTapped() {
@@ -753,16 +847,21 @@ class MessageBubbleCell: UITableViewCell {
         onMediaTap?(message)
     }
     
-    private func updateBottomConstraints(hasReactions: Bool, hasReplyCount: Bool, hasThreadReply: Bool = false, hasEdited: Bool = false) {
+    private func updateBottomConstraints(hasReactions: Bool, hasReplyCount: Bool, hasThreadReply: Bool = false, hasEdited: Bool = false, hasSeenIndicator: Bool = false) {
         // Deactivate all bottom constraints first
         bubbleBottomConstraint.isActive = false
         reactionsBottomConstraint.isActive = false
         replyButtonBottomConstraint.isActive = false
         threadReplyBottomConstraint.isActive = false
         editedLabelBottomConstraint.isActive = false
+        seenIndicatorBottomConstraint.isActive = false
         
-        // Activate the appropriate bottom constraint based on what's visible (priority: edited > thread reply > reply count > reactions > bubble)
-        if hasEdited {
+        // Activate the appropriate bottom constraint based on what's visible
+        // Priority: seen indicator > edited > thread reply > reply count > reactions > bubble
+        if hasSeenIndicator {
+            // Seen indicator is visible - use it as bottom anchor
+            seenIndicatorBottomConstraint.isActive = true
+        } else if hasEdited {
             // Edited label is visible - use it as bottom anchor
             editedLabelBottomConstraint.isActive = true
         } else if hasThreadReply {
@@ -778,6 +877,149 @@ class MessageBubbleCell: UITableViewCell {
             // Only bubble is visible - use bubble as bottom anchor
             bubbleBottomConstraint.isActive = true
         }
+    }
+    
+    private func updateSenderAvatar() {
+        // Only show for incoming group messages
+        guard receiverType == .group,
+              !isOutgoing,
+              let message = message,
+              let sender = message.sender else {
+            senderAvatarImageView.isHidden = true
+            senderAvatarInitialsLabel.isHidden = true
+            // Use standard leading constraint (no avatar)
+            bubbleLeadingWithAvatarConstraint?.isActive = false
+            bubbleLeadingWithoutAvatarConstraint?.isActive = false
+            leadingConstraint.isActive = !isOutgoing
+            return
+        }
+        
+        // Show sender avatar
+        senderAvatarImageView.isHidden = false
+        
+        // Update bubble leading constraint to account for avatar
+        leadingConstraint.isActive = false // Disable standard leading when avatar is shown
+        bubbleLeadingWithoutAvatarConstraint?.isActive = false
+        bubbleLeadingWithAvatarConstraint?.isActive = true
+        
+        // Always set initials first (as fallback)
+        let initials = String((sender.name?.prefix(1) ?? sender.uid?.prefix(1) ?? "?").uppercased())
+        senderAvatarInitialsLabel.text = initials
+        senderAvatarInitialsLabel.isHidden = false
+        
+        // Load avatar image if available - use whatever URL comes from server
+        if let avatarUrl = sender.avatar, !avatarUrl.isEmpty {
+            loadSenderAvatarImage(from: avatarUrl)
+        } else {
+            // No avatar URL - show initials only
+            senderAvatarImageView.image = nil
+            senderAvatarInitialsLabel.isHidden = false
+        }
+        
+        // Ensure avatar constraints are active
+        senderAvatarWidthConstraint?.isActive = true
+        senderAvatarHeightConstraint?.isActive = true
+        senderAvatarLeadingConstraint?.isActive = true
+        senderAvatarCenterYConstraint?.isActive = true
+    }
+    
+    private func loadSenderAvatarImage(from urlString: String) {
+        guard let url = URL(string: urlString) else {
+            // If URL is invalid, show initials
+            if let message = message, let sender = message.sender {
+                let initials = String((sender.name?.prefix(1) ?? sender.uid?.prefix(1) ?? "?").uppercased())
+                senderAvatarInitialsLabel.text = initials
+                senderAvatarInitialsLabel.isHidden = false
+            }
+            return
+        }
+        
+        // Reset to show initials while loading
+        senderAvatarImageView.image = nil
+        senderAvatarInitialsLabel.isHidden = false
+        
+        // Simple async image loading
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if let data = try? Data(contentsOf: url),
+               let image = UIImage(data: data) {
+                DispatchQueue.main.async {
+                    // Set image on main thread
+                    self?.senderAvatarImageView.image = image
+                    // Hide initials only if image loaded successfully
+                    if self?.senderAvatarImageView.image != nil {
+                        self?.senderAvatarInitialsLabel.isHidden = true
+                    }
+                }
+            } else {
+                // Image load failed - ensure initials are visible
+                DispatchQueue.main.async {
+                    self?.senderAvatarInitialsLabel.isHidden = false
+                }
+            }
+        }
+    }
+    
+    private func updateSeenIndicator() {
+        // Only show for group chats, outgoing messages, and latest outgoing message
+        guard receiverType == .group,
+              isOutgoing,
+              isLatestOutgoingMessage else {
+            seenIndicatorView.isHidden = true
+            seenIndicatorView.reset()
+            updateSeenIndicatorConstraints(hasSeenIndicator: false)
+            return
+        }
+        
+        // Check if we have any read receipts
+        guard !readByUsers.isEmpty else {
+            // No read receipts yet - hide indicator
+            seenIndicatorView.isHidden = true
+            seenIndicatorView.reset()
+            updateSeenIndicatorConstraints(hasSeenIndicator: false)
+            return
+        }
+        
+        // Configure seen indicator with read receipts
+        // configure() will filter out the sender and show avatars if there are other users
+        let currentUserId = CometChat.getLoggedInUser()?.uid
+        seenIndicatorView.configure(readByUsers: readByUsers, currentUserId: currentUserId)
+        
+        // Update visibility and constraints based on actual state after configure()
+        // configure() sets isHidden = true if no filtered users remain
+        let hasSeenIndicator = !seenIndicatorView.isHidden
+        updateSeenIndicatorConstraints(hasSeenIndicator: hasSeenIndicator)
+        
+        // Debug logging
+        print("🔍 [SeenIndicator] updateSeenIndicator - messageId: \(message?.id ?? 0), readByCount: \(readByUsers.count), hasSeenIndicator: \(hasSeenIndicator), isHidden: \(seenIndicatorView.isHidden)")
+    }
+    
+    private func updateSeenIndicatorConstraints(hasSeenIndicator: Bool) {
+        // Deactivate all top constraints for seen indicator
+        seenIndicatorTopToEditedConstraint.isActive = false
+        seenIndicatorTopToThreadReplyConstraint.isActive = false
+        seenIndicatorTopToReplyCountConstraint.isActive = false
+        seenIndicatorTopToBubbleConstraint.isActive = false
+        
+        if hasSeenIndicator {
+            // Determine which element the seen indicator should be positioned below
+            // Priority: edited > thread reply > reply count > bubble
+            if !editedLabel.isHidden {
+                seenIndicatorTopToEditedConstraint.isActive = true
+            } else if !threadReplyButton.isHidden {
+                seenIndicatorTopToThreadReplyConstraint.isActive = true
+            } else if !replyCountButton.isHidden {
+                seenIndicatorTopToReplyCountConstraint.isActive = true
+            } else {
+                seenIndicatorTopToBubbleConstraint.isActive = true
+            }
+        }
+        
+        // Update bottom constraints to account for seen indicator
+        let hasReactions = !reactionsContainer.isHidden && reactionsContainer.arrangedSubviews.count > 0
+        let hasReplyCount = !replyCountButton.isHidden
+        let hasThreadReply = !threadReplyButton.isHidden
+        let hasEdited = !editedLabel.isHidden
+        updateBottomConstraints(hasReactions: hasReactions, hasReplyCount: hasReplyCount, hasThreadReply: hasThreadReply, hasEdited: hasEdited, hasSeenIndicator: hasSeenIndicator)
     }
     
     private func updateThreadReplyIndicator(message: BaseMessage) {
@@ -845,25 +1087,70 @@ class MessageBubbleCell: UITableViewCell {
     }
     
     private func createReactionView(emoji: String, count: Int, reactedByMe: Bool) -> UIView {
-        // Simple emoji label - no container, no background, just the emoji
-        let emojiLabel = UILabel()
-        emojiLabel.text = emoji
-        emojiLabel.font = .systemFont(ofSize: 16) // Small size
-        emojiLabel.textAlignment = .center
-        emojiLabel.translatesAutoresizingMaskIntoConstraints = false
-        
-        // No container needed - just return the label
-        NSLayoutConstraint.activate([
-            emojiLabel.widthAnchor.constraint(equalToConstant: 20),
-            emojiLabel.heightAnchor.constraint(equalToConstant: 20)
-        ])
-        
-        return emojiLabel
+        // For group chats, use Instagram-style reaction bubble
+        if receiverType == .group {
+            let bubbleView = ReactionBubbleView()
+            let currentUserId = CometChat.getLoggedInUser()?.uid
+            
+            // Get users who reacted (CometChat doesn't provide this directly in reaction count)
+            // For now, we'll show the emoji and count
+            // In production, you'd fetch the user list via API
+            let reactedByUsers: [User] = [] // TODO: Fetch from CometChat API if available
+            
+            bubbleView.configure(
+                emoji: emoji,
+                reactedByUsers: reactedByUsers,
+                totalCount: count,
+                currentUserId: currentUserId
+            )
+            
+            // Add tap gesture to show reaction info
+            let tapGesture = UITapGestureRecognizer(target: self, action: #selector(reactionBubbleTapped))
+            bubbleView.addGestureRecognizer(tapGesture)
+            bubbleView.isUserInteractionEnabled = true
+            
+            // Animate appearance
+            bubbleView.animateBubbleAppearance()
+            
+            return bubbleView
+        } else {
+            // For 1-on-1 chats, use simple emoji label
+            let emojiLabel = UILabel()
+            emojiLabel.text = emoji
+            emojiLabel.font = .systemFont(ofSize: 16)
+            emojiLabel.textAlignment = .center
+            emojiLabel.translatesAutoresizingMaskIntoConstraints = false
+            
+            // Add tap gesture to show reaction info (same as group chats)
+            let tapGesture = UITapGestureRecognizer(target: self, action: #selector(reactionBubbleTapped))
+            emojiLabel.addGestureRecognizer(tapGesture)
+            emojiLabel.isUserInteractionEnabled = true
+            
+            NSLayoutConstraint.activate([
+                emojiLabel.widthAnchor.constraint(equalToConstant: 20),
+                emojiLabel.heightAnchor.constraint(equalToConstant: 20)
+            ])
+            
+            return emojiLabel
+        }
+    }
+    
+    @objc private func reactionBubbleTapped() {
+        guard let message = message else { return }
+        showReactionInfo(for: message)
+    }
+    
+    private func showReactionInfo(for message: BaseMessage) {
+        // Use callback to present from view controller
+        onReactionInfoTap?(message)
     }
 
-    func configure(message: BaseMessage, isOutgoing: Bool, replyCount: Int = 0) {
+    func configure(message: BaseMessage, isOutgoing: Bool, replyCount: Int = 0, receiverType: CometChat.ReceiverType = .user, isLatestOutgoingMessage: Bool = false, readByUsers: [User] = []) {
         self.message = message
         self.isOutgoing = isOutgoing
+        self.receiverType = receiverType
+        self.isLatestOutgoingMessage = isLatestOutgoingMessage
+        self.readByUsers = readByUsers
         
         // Set current message for swipe handler
         swipeHandler?.currentMessage = message
@@ -892,6 +1179,16 @@ class MessageBubbleCell: UITableViewCell {
         
         // Ensure bubble is visible for non-deleted messages
         bubbleView.isHidden = false
+        
+        // Reset sender avatar and seen indicator
+        senderAvatarImageView.isHidden = true
+        senderAvatarInitialsLabel.isHidden = true
+        seenIndicatorView.isHidden = true
+        seenIndicatorView.reset()
+        
+        // Reset bubble leading constraints
+        bubbleLeadingWithAvatarConstraint?.isActive = false
+        bubbleLeadingWithoutAvatarConstraint?.isActive = false
         
         // Hide media views initially and reset constraints
         mediaImageView.isHidden = true
@@ -983,7 +1280,13 @@ class MessageBubbleCell: UITableViewCell {
             messageLabel.preferredMaxLayoutWidth = maxBubbleWidth
             
             // Apply bubble constraints for text messages
-            leadingConstraint.isActive = !isOutgoing
+            // For incoming group messages with avatar, use avatar constraint instead
+            if receiverType == .group && !isOutgoing {
+                // Sender avatar will handle leading constraint
+                leadingConstraint.isActive = false
+            } else {
+                leadingConstraint.isActive = !isOutgoing
+            }
             trailingConstraint.isActive = isOutgoing
             
             // Deactivate image-based reaction constraints for text messages
@@ -996,7 +1299,7 @@ class MessageBubbleCell: UITableViewCell {
                 }
             }
             
-            // Position reactions parallel to bubble (4px spacing)
+            // Position reactions parallel to bubble (4px spacing) - same for all chat types
             // Outgoing messages (right side): reactions on left
             // Incoming messages (left side): reactions on right
             reactionsLeadingConstraint.isActive = !isOutgoing // Right side for incoming
@@ -1004,7 +1307,7 @@ class MessageBubbleCell: UITableViewCell {
             
             // Remove old centerY constraints before creating new one
             reactionsContainer.constraints.forEach { constraint in
-                if constraint.firstAttribute == .centerY {
+                if constraint.firstAttribute == .centerY || constraint.firstAttribute == .bottom {
                     constraint.isActive = false
                 }
             }
@@ -1016,7 +1319,13 @@ class MessageBubbleCell: UITableViewCell {
             
             // Don't apply bubble constraints for image messages (they don't use bubble)
             if mediaMessage.messageType != .image {
-                leadingConstraint.isActive = !isOutgoing
+                // For incoming group messages with avatar, use avatar constraint instead
+                if receiverType == .group && !isOutgoing {
+                    // Sender avatar will handle leading constraint
+                    leadingConstraint.isActive = false
+                } else {
+                    leadingConstraint.isActive = !isOutgoing
+                }
                 trailingConstraint.isActive = isOutgoing
                 
                 // For file messages, deactivate image-based constraints and use bubble-based
@@ -1037,7 +1346,7 @@ class MessageBubbleCell: UITableViewCell {
                 
                 // Remove old centerY constraints before creating new one
                 reactionsContainer.constraints.forEach { constraint in
-                    if constraint.firstAttribute == .centerY {
+                    if constraint.firstAttribute == .centerY || constraint.firstAttribute == .bottom {
                         constraint.isActive = false
                     }
                 }
@@ -1084,6 +1393,12 @@ class MessageBubbleCell: UITableViewCell {
         
         // Update edited indicator (if message was edited)
         updateEditedIndicator(message: message)
+        
+        // Update sender avatar (Instagram-style for incoming group messages)
+        updateSenderAvatar()
+        
+        // Update seen indicator (Instagram-style "seen by" for group messages)
+        updateSeenIndicator()
         
         // Don't force layout here - let UITableView handle sizing automatically
         // This prevents lag during scrolling
@@ -1138,7 +1453,7 @@ class MessageBubbleCell: UITableViewCell {
             
             // Remove old centerY constraints before creating new one
             reactionsContainer.constraints.forEach { constraint in
-                if constraint.firstAttribute == .centerY {
+                if constraint.firstAttribute == .centerY || constraint.firstAttribute == .bottom {
                     constraint.isActive = false
                 }
             }

@@ -12,14 +12,20 @@ class SignupViewController: UIViewController {
     
     // MARK: - Constants
     private let authKey = "8d4b06da88919f92744057c36f7f29335f262371"
-    private let primaryColor = UIColor.systemIndigo
+    
+    // Gradient colors matching the logo
+    private let gradientColors: [UIColor] = [
+        UIColor(red: 0.0, green: 0.8, blue: 1.0, alpha: 1.0), // Cyan
+        UIColor(red: 0.5, green: 0.0, blue: 1.0, alpha: 1.0), // Purple
+        UIColor(red: 1.0, green: 0.0, blue: 0.5, alpha: 1.0), // Magenta
+        UIColor(red: 1.0, green: 0.3, blue: 0.0, alpha: 1.0)  // Orange-Red
+    ]
     
     // MARK: - UI Components
     private let scrollView = UIScrollView()
     private let contentView = UIView()
     
     private let logoImageView = UIImageView()
-    private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     
     private let uidTextField = UITextField()
@@ -28,6 +34,7 @@ class SignupViewController: UIViewController {
     
     private let doneButton = UIButton(type: .system)
     private let backButton = UIButton(type: .system)
+    private let gradientLayer = CAGradientLayer()
     
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     
@@ -50,6 +57,16 @@ class SignupViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         animateEntry()
+        updateGradientFrame()
+    }
+    
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateGradientFrame()
+    }
+    
+    private func updateGradientFrame() {
+        gradientLayer.frame = doneButton.bounds
     }
     
     // MARK: - UI Setup
@@ -68,49 +85,46 @@ class SignupViewController: UIViewController {
         // Back Button
         backButton.translatesAutoresizingMaskIntoConstraints = false
         backButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-        backButton.tintColor = primaryColor
+        backButton.tintColor = gradientColors[1] // Purple color
         backButton.addTarget(self, action: #selector(backButtonTapped), for: .touchUpInside)
         view.addSubview(backButton)
         
-        // Logo
+        // Logo - bigger size
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
-        logoImageView.image = UIImage(systemName: "person.badge.plus.fill")
-        logoImageView.tintColor = primaryColor
+        logoImageView.image = UIImage(named: "appLogo")
         logoImageView.contentMode = .scaleAspectFit
         logoImageView.alpha = 0
         logoImageView.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
         contentView.addSubview(logoImageView)
         
-        // Title
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = "Create Account"
-        titleLabel.font = .systemFont(ofSize: 32, weight: .bold)
-        titleLabel.textColor = .label
-        titleLabel.textAlignment = .center
-        titleLabel.alpha = 0
-        titleLabel.transform = CGAffineTransform(translationX: 0, y: 20)
-        contentView.addSubview(titleLabel)
-        
         // Subtitle
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.text = "Join CometChat today"
-        subtitleLabel.font = .systemFont(ofSize: 16, weight: .regular)
-        subtitleLabel.textColor = .secondaryLabel
+        subtitleLabel.text = "Connect with your friends"
+        subtitleLabel.font = .systemFont(ofSize: 18, weight: .medium)
+        subtitleLabel.textColor = UIColor(red: 0.4, green: 0.4, blue: 0.4, alpha: 1.0)
         subtitleLabel.textAlignment = .center
         subtitleLabel.alpha = 0
         subtitleLabel.transform = CGAffineTransform(translationX: 0, y: 20)
         contentView.addSubview(subtitleLabel)
         
-        // UID TextField
+        // UID TextField - styled to match logo
         uidTextField.translatesAutoresizingMaskIntoConstraints = false
         uidTextField.placeholder = "UID (required)"
-        uidTextField.borderStyle = .roundedRect
+        uidTextField.borderStyle = .none
+        uidTextField.backgroundColor = UIColor.systemGray6
+        uidTextField.layer.cornerRadius = 14
+        uidTextField.layer.borderWidth = 1.5
+        uidTextField.layer.borderColor = UIColor.systemGray4.cgColor
         uidTextField.autocapitalizationType = .none
         uidTextField.autocorrectionType = .no
         uidTextField.keyboardType = .default
         uidTextField.returnKeyType = .next
         uidTextField.delegate = self
         uidTextField.tag = 0
+        uidTextField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        uidTextField.leftViewMode = .always
+        uidTextField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        uidTextField.rightViewMode = .always
         uidTextField.alpha = 0
         uidTextField.transform = CGAffineTransform(translationX: 0, y: 30)
         contentView.addSubview(uidTextField)
@@ -118,13 +132,21 @@ class SignupViewController: UIViewController {
         // Name TextField
         nameTextField.translatesAutoresizingMaskIntoConstraints = false
         nameTextField.placeholder = "Name (required)"
-        nameTextField.borderStyle = .roundedRect
+        nameTextField.borderStyle = .none
+        nameTextField.backgroundColor = UIColor.systemGray6
+        nameTextField.layer.cornerRadius = 14
+        nameTextField.layer.borderWidth = 1.5
+        nameTextField.layer.borderColor = UIColor.systemGray4.cgColor
         nameTextField.autocapitalizationType = .words
         nameTextField.autocorrectionType = .no
         nameTextField.keyboardType = .default
         nameTextField.returnKeyType = .next
         nameTextField.delegate = self
         nameTextField.tag = 1
+        nameTextField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        nameTextField.leftViewMode = .always
+        nameTextField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        nameTextField.rightViewMode = .always
         nameTextField.alpha = 0
         nameTextField.transform = CGAffineTransform(translationX: 0, y: 30)
         contentView.addSubview(nameTextField)
@@ -132,28 +154,43 @@ class SignupViewController: UIViewController {
         // Email TextField
         emailTextField.translatesAutoresizingMaskIntoConstraints = false
         emailTextField.placeholder = "Email (optional)"
-        emailTextField.borderStyle = .roundedRect
+        emailTextField.borderStyle = .none
+        emailTextField.backgroundColor = UIColor.systemGray6
+        emailTextField.layer.cornerRadius = 14
+        emailTextField.layer.borderWidth = 1.5
+        emailTextField.layer.borderColor = UIColor.systemGray4.cgColor
         emailTextField.autocapitalizationType = .none
         emailTextField.autocorrectionType = .no
         emailTextField.keyboardType = .emailAddress
         emailTextField.returnKeyType = .go
         emailTextField.delegate = self
         emailTextField.tag = 2
+        emailTextField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        emailTextField.leftViewMode = .always
+        emailTextField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 50))
+        emailTextField.rightViewMode = .always
         emailTextField.alpha = 0
         emailTextField.transform = CGAffineTransform(translationX: 0, y: 30)
         contentView.addSubview(emailTextField)
         
-        // Done Button
+        // Done Button - gradient background
         doneButton.translatesAutoresizingMaskIntoConstraints = false
         doneButton.setTitle("Create Account", for: .normal)
         doneButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
         doneButton.setTitleColor(.white, for: .normal)
-        doneButton.backgroundColor = primaryColor
-        doneButton.layer.cornerRadius = 12
+        doneButton.layer.cornerRadius = 14
+        doneButton.clipsToBounds = true
         doneButton.addTarget(self, action: #selector(doneButtonTapped), for: .touchUpInside)
         doneButton.alpha = 0
         doneButton.transform = CGAffineTransform(translationX: 0, y: 30)
         contentView.addSubview(doneButton)
+        
+        // Setup gradient for button
+        gradientLayer.colors = gradientColors.map { $0.cgColor }
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 0)
+        gradientLayer.cornerRadius = 14
+        doneButton.layer.insertSublayer(gradientLayer, at: 0)
         
         // Loading Indicator
         loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
@@ -183,24 +220,19 @@ class SignupViewController: UIViewController {
             contentView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
             contentView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
             
-            // Logo
-            logoImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 60),
+            // Logo - bigger size
+            logoImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 40),
             logoImageView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            logoImageView.widthAnchor.constraint(equalToConstant: 80),
-            logoImageView.heightAnchor.constraint(equalToConstant: 80),
-            
-            // Title
-            titleLabel.topAnchor.constraint(equalTo: logoImageView.bottomAnchor, constant: 24),
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -32),
+            logoImageView.widthAnchor.constraint(equalToConstant: 120),
+            logoImageView.heightAnchor.constraint(equalToConstant: 120),
             
             // Subtitle
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+            subtitleLabel.topAnchor.constraint(equalTo: logoImageView.bottomAnchor, constant: 20),
             subtitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
             subtitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -32),
             
             // UID TextField
-            uidTextField.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 32),
+            uidTextField.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 40),
             uidTextField.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
             uidTextField.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -32),
             uidTextField.heightAnchor.constraint(equalToConstant: 50),
@@ -250,36 +282,30 @@ class SignupViewController: UIViewController {
             self.logoImageView.transform = .identity
         }
         
-        // Title animation
-        UIView.animate(withDuration: 0.5, delay: 0.2, options: .curveEaseOut) {
-            self.titleLabel.alpha = 1
-            self.titleLabel.transform = .identity
-        }
-        
         // Subtitle animation
-        UIView.animate(withDuration: 0.5, delay: 0.3, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.5, delay: 0.2, options: .curveEaseOut) {
             self.subtitleLabel.alpha = 1
             self.subtitleLabel.transform = .identity
         }
         
         // TextField animations with stagger
-        UIView.animate(withDuration: 0.5, delay: 0.4, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.5, delay: 0.3, options: .curveEaseOut) {
             self.uidTextField.alpha = 1
             self.uidTextField.transform = .identity
         }
         
-        UIView.animate(withDuration: 0.5, delay: 0.5, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.5, delay: 0.4, options: .curveEaseOut) {
             self.nameTextField.alpha = 1
             self.nameTextField.transform = .identity
         }
         
-        UIView.animate(withDuration: 0.5, delay: 0.6, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.5, delay: 0.5, options: .curveEaseOut) {
             self.emailTextField.alpha = 1
             self.emailTextField.transform = .identity
         }
         
         // Button animation
-        UIView.animate(withDuration: 0.5, delay: 0.7, options: .curveEaseOut) {
+        UIView.animate(withDuration: 0.5, delay: 0.6, options: .curveEaseOut) {
             self.doneButton.alpha = 1
             self.doneButton.transform = .identity
         }

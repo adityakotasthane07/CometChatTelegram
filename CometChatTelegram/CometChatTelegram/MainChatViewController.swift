@@ -39,6 +39,8 @@ class MainChatViewController: UIViewController,
     private var messageBeingEdited: TextMessage? // Track message being edited
     private var messageBeingRepliedTo: BaseMessage? // Track message being replied to
     private var deletedMessageIds: Set<Int> = [] // Track locally deleted message IDs
+    private var readReceipts: [Int: [User]] = [:] // messageId -> array of users who read the message
+    private var latestOutgoingMessageId: Int? // Cached latest outgoing message ID for performance
     
     // Empty state view
     private let emptyStateView = UIView()
@@ -73,39 +75,15 @@ class MainChatViewController: UIViewController,
     
     // MARK: - Lifecycle
     
+    // Navigation bar avatar components
+    private let navAvatarImageView = UIImageView()
+    private let navAvatarLabel = UILabel()
+    private let navAvatarContainer = UIView()
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        let titleView = UIView()
-        
-        let nameLabel = UILabel()
-        nameLabel.text = receiverName
-        nameLabel.font = .boldSystemFont(ofSize: 17)
-        
-        // Show status for users, member count for groups
-        let statusLabel = UILabel()
-        if receiverType == .user {
-        statusLabel.text = "online"
-        statusLabel.textColor = .systemGreen
-        } else {
-            statusLabel.text = "Group"
-            statusLabel.textColor = .secondaryLabel
-        }
-        statusLabel.font = .systemFont(ofSize: 12)
-        
-        let stack = UIStackView(arrangedSubviews: [nameLabel, statusLabel])
-        stack.axis = .vertical
-        stack.alignment = .center
-        
-        titleView.addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: titleView.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: titleView.centerYAnchor)
-        ])
-        
-        navigationItem.titleView = titleView
+        setupNavigationTitleView()
         // Estimated height for better performance - average of text/media/file messages
         tableView.estimatedRowHeight = 100
         tableView.rowHeight = UITableView.automaticDimension
@@ -146,6 +124,153 @@ class MainChatViewController: UIViewController,
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         CometChat.removeMessageListener(listenerId)
+    }
+    
+    // MARK: - Navigation Title Setup
+    
+    private func setupNavigationTitleView() {
+        let titleView = UIView()
+        titleView.translatesAutoresizingMaskIntoConstraints = false
+        
+        // Avatar container
+        navAvatarContainer.translatesAutoresizingMaskIntoConstraints = false
+        navAvatarContainer.backgroundColor = receiverType == .user ? .systemBlue : .systemGreen
+        navAvatarContainer.layer.cornerRadius = 16
+        navAvatarContainer.clipsToBounds = true
+        titleView.addSubview(navAvatarContainer)
+        
+        // Avatar image view
+        navAvatarImageView.translatesAutoresizingMaskIntoConstraints = false
+        navAvatarImageView.contentMode = .scaleAspectFill
+        navAvatarImageView.clipsToBounds = true
+        navAvatarImageView.layer.cornerRadius = 16
+        navAvatarImageView.isHidden = true
+        navAvatarContainer.addSubview(navAvatarImageView)
+        
+        // Avatar label (initials)
+        navAvatarLabel.translatesAutoresizingMaskIntoConstraints = false
+        navAvatarLabel.textColor = .white
+        navAvatarLabel.font = .boldSystemFont(ofSize: 14)
+        navAvatarLabel.textAlignment = .center
+        navAvatarContainer.addSubview(navAvatarLabel)
+        
+        // Name and status stack
+        let nameLabel = UILabel()
+        nameLabel.text = receiverName
+        nameLabel.font = .boldSystemFont(ofSize: 17)
+        
+        let statusLabel = UILabel()
+        if receiverType == .user {
+            statusLabel.text = "online"
+            statusLabel.textColor = .systemGreen
+        } else {
+            statusLabel.text = "Group"
+            statusLabel.textColor = .secondaryLabel
+        }
+        statusLabel.font = .systemFont(ofSize: 12)
+        
+        let stack = UIStackView(arrangedSubviews: [nameLabel, statusLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 2
+        titleView.addSubview(stack)
+        
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        
+        NSLayoutConstraint.activate([
+            // Title view width (constrain to reasonable max width)
+            titleView.widthAnchor.constraint(lessThanOrEqualToConstant: 250),
+            
+            // Avatar container
+            navAvatarContainer.leadingAnchor.constraint(equalTo: titleView.leadingAnchor),
+            navAvatarContainer.centerYAnchor.constraint(equalTo: titleView.centerYAnchor),
+            navAvatarContainer.widthAnchor.constraint(equalToConstant: 32),
+            navAvatarContainer.heightAnchor.constraint(equalToConstant: 32),
+            
+            // Avatar image view
+            navAvatarImageView.topAnchor.constraint(equalTo: navAvatarContainer.topAnchor),
+            navAvatarImageView.leadingAnchor.constraint(equalTo: navAvatarContainer.leadingAnchor),
+            navAvatarImageView.trailingAnchor.constraint(equalTo: navAvatarContainer.trailingAnchor),
+            navAvatarImageView.bottomAnchor.constraint(equalTo: navAvatarContainer.bottomAnchor),
+            
+            // Avatar label
+            navAvatarLabel.centerXAnchor.constraint(equalTo: navAvatarContainer.centerXAnchor),
+            navAvatarLabel.centerYAnchor.constraint(equalTo: navAvatarContainer.centerYAnchor),
+            
+            // Stack (name + status)
+            stack.leadingAnchor.constraint(equalTo: navAvatarContainer.trailingAnchor, constant: 8),
+            stack.centerYAnchor.constraint(equalTo: titleView.centerYAnchor),
+            stack.trailingAnchor.constraint(equalTo: titleView.trailingAnchor)
+        ])
+        
+        navigationItem.titleView = titleView
+        
+        // Load avatar
+        loadNavigationAvatar()
+    }
+    
+    private func loadNavigationAvatar() {
+        // Set initials first
+        let initials = String(receiverName.prefix(1).uppercased())
+        navAvatarLabel.text = initials
+        navAvatarLabel.isHidden = false
+        navAvatarImageView.isHidden = true
+        
+        var avatarUrl: String?
+        
+        if receiverType == .user, let uid = receiverUid {
+            // Fetch user to get avatar
+            CometChat.getUser(UID: uid, onSuccess: { [weak self] user in
+                DispatchQueue.main.async {
+                    self?.loadAvatarImage(from: user?.avatar, isUser: true)
+                }
+            }, onError: { _ in
+                // Keep initials
+            })
+        } else if receiverType == .group, let guid = receiverGuid {
+            // Fetch group to get icon
+            CometChat.getGroup(GUID: guid, onSuccess: { [weak self] group in
+                DispatchQueue.main.async {
+                    self?.loadAvatarImage(from: group.icon, isUser: false)
+                }
+            }, onError: { _ in
+                // Keep initials
+            })
+        }
+    }
+    
+    private func loadAvatarImage(from avatarUrl: String?, isUser: Bool) {
+        guard let avatarUrl = avatarUrl, !avatarUrl.isEmpty else {
+            // No avatar URL, keep initials
+            return
+        }
+        
+        // Try to load as URL - use whatever comes from server
+        if let url = URL(string: avatarUrl) {
+            URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+                guard let self = self,
+                      let data = data,
+                      error == nil,
+                      let image = UIImage(data: data) else {
+                    return
+                }
+                
+                DispatchQueue.main.async {
+                    self.navAvatarImageView.image = image
+                    self.navAvatarImageView.isHidden = false
+                    self.navAvatarLabel.isHidden = true
+                    self.navAvatarContainer.backgroundColor = .clear
+                }
+            }.resume()
+        } else if FileManager.default.fileExists(atPath: avatarUrl) {
+            // Try as local file path
+            if let image = UIImage(contentsOfFile: avatarUrl) {
+                navAvatarImageView.image = image
+                navAvatarImageView.isHidden = false
+                navAvatarLabel.isHidden = true
+                navAvatarContainer.backgroundColor = .clear
+            }
+        }
     }
     
     // MARK: - Helper Methods
@@ -358,6 +483,12 @@ class MainChatViewController: UIViewController,
                     
                     // Fetch reply counts for all messages
                     self.fetchReplyCounts(for: self.messages)
+                    
+                    // Update latest outgoing message cache
+                    self.updateLatestOutgoingMessageId()
+                    
+                    // Update seen indicator when read receipts arrive
+                    self.updateSeenIndicatorsForVisibleCells()
                     
                     // Update empty state visibility
                     self.updateEmptyStateVisibility()
@@ -707,13 +838,17 @@ class MainChatViewController: UIViewController,
                 
                 DispatchQueue.main.async {
                     self.messages.append(message)
-                        self.updateEmptyStateVisibility()
+                    // Update latest outgoing message cache
+                    if message.sender?.uid == CometChat.getLoggedInUser()?.uid {
+                        self.updateLatestOutgoingMessageId()
+                    }
+                    self.updateEmptyStateVisibility()
                     self.tableView.reloadData()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         self.scrollToBottom()
                     }
-                        self.resetTextViewToOriginalState()
-                        self.updatePlaceholderVisibility()
+                    self.resetTextViewToOriginalState()
+                    self.updatePlaceholderVisibility()
                 }
             },
             onError: { error in
@@ -832,7 +967,34 @@ class MainChatViewController: UIViewController,
         let isOutgoing = message.sender?.uid == myUid
         let replyCount = replyCounts[message.id] ?? 0
         
-        cell.configure(message: message, isOutgoing: isOutgoing, replyCount: replyCount)
+        // Determine if this is the latest outgoing message (for seen indicator)
+        // Cache the latest outgoing message ID for performance
+        if isOutgoing && latestOutgoingMessageId == nil {
+            updateLatestOutgoingMessageId()
+        }
+        let isLatestOutgoingMessage = isOutgoing && (message.id == latestOutgoingMessageId)
+        
+        // Get read receipts for this message (group chats only)
+        let readByUsers = (receiverType == .group) ? (readReceipts[message.id] ?? []) : []
+        
+        // Debug logging (can be removed later)
+        if receiverType == .group && isOutgoing {
+            print("🔍 [SeenIndicator] Message \(message.id): isLatest=\(isLatestOutgoingMessage), readByCount=\(readByUsers.count)")
+        }
+        
+        cell.configure(
+            message: message,
+            isOutgoing: isOutgoing,
+            replyCount: replyCount,
+            receiverType: receiverType,
+            isLatestOutgoingMessage: isLatestOutgoingMessage,
+            readByUsers: readByUsers
+        )
+        
+        // Set callback for reaction info tap
+        cell.onReactionInfoTap = { [weak self] message in
+            self?.showReactionInfo(for: message)
+        }
         
         // Set up media tap handler
         cell.onMediaTap = { [weak self] message in
@@ -847,11 +1009,12 @@ class MainChatViewController: UIViewController,
         cell.onReplyCountTap = { [weak self] message in
             // Thread reply functionality removed
         }
+        // Use reaction info tap - shows the new flat list bottom sheet with all users
         cell.onReactionTap = { [weak self] message in
             // Dismiss keyboard immediately if open
             self?.view.endEditing(true)
-            // Show reaction sheet immediately
-            self?.showReactionRemoveSheet(for: message)
+            // Show new reaction info sheet with flat list
+            self?.showReactionInfo(for: message)
         }
         cell.onThreadReplyTap = { [weak self] message in
             // Thread reply functionality removed
@@ -1082,6 +1245,17 @@ class MainChatViewController: UIViewController,
         // No alert - just copy silently like Telegram
     }
     
+    /// Shows reaction info sheet with users who reacted
+    func showReactionInfo(for message: BaseMessage) {
+        let reactionInfoVC = ReactionInfoViewController(message: message)
+        // Set callback to refresh message when reaction is removed
+        reactionInfoVC.onReactionRemoved = { [weak self] updatedMessage in
+            self?.updateMessageInArray(updatedMessage)
+        }
+        // Present with smooth animation (background will animate in viewWillAppear)
+        present(reactionInfoVC, animated: true)
+    }
+    
     private func editMessage(message: TextMessage) {
         // Put message text in text view for editing (Telegram behavior)
         messageBeingEdited = message
@@ -1283,6 +1457,10 @@ class MainChatViewController: UIViewController,
         
         DispatchQueue.main.async {
             self.messages.append(textMessage)
+            // Update latest outgoing message cache if this is an outgoing message
+            if textMessage.sender?.uid == CometChat.getLoggedInUser()?.uid {
+                self.updateLatestOutgoingMessageId()
+            }
             self.updateEmptyStateVisibility()
             self.tableView.reloadData()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -1495,7 +1673,91 @@ class MainChatViewController: UIViewController,
     }
     
     func onMessagesRead(receipt: MessageReceipt) {
-        // Handle read receipts if needed
+        // Handle read receipts for seen indicators
+        guard receiverType == .group,
+              receipt.receiptType == .read,
+              let sender = receipt.sender else {
+            return
+        }
+        
+        // Convert messageId string to Int for lookup
+        guard let messageIdInt = Int(receipt.messageId) else { return }
+        
+        // Add user to read receipts for this message
+        if var users = readReceipts[messageIdInt] {
+            // Check if user is already in the list
+            if !users.contains(where: { $0.uid == sender.uid }) {
+                users.append(sender)
+                readReceipts[messageIdInt] = users
+                
+                // Reload the cell if it's visible
+                DispatchQueue.main.async { [weak self] in
+                    self?.reloadMessageCell(messageId: messageIdInt)
+                    // Also update latest outgoing message cache in case this affects it
+                    self?.updateLatestOutgoingMessageId()
+                }
+            }
+        } else {
+            // First read receipt for this message
+            readReceipts[messageIdInt] = [sender]
+            
+            // Reload the cell if it's visible
+            DispatchQueue.main.async { [weak self] in
+                self?.reloadMessageCell(messageId: messageIdInt)
+            }
+        }
+    }
+    
+    private func reloadMessageCell(messageId: Int) {
+        // Find the message index and reload the cell
+        if let index = messages.firstIndex(where: { $0.id == messageId }),
+           let indexPath = IndexPath(row: index, section: 0) as IndexPath?,
+           tableView.indexPathsForVisibleRows?.contains(indexPath) == true {
+            tableView.reloadRows(at: [indexPath], with: .none)
+        }
+    }
+    
+    private func updateSeenIndicatorsForVisibleCells() {
+        // Update all visible cells that might need seen indicator updates
+        guard receiverType == .group else { return }
+        
+        let myUid = CometChat.getLoggedInUser()?.uid
+        if let visibleIndexPaths = tableView.indexPathsForVisibleRows {
+            for indexPath in visibleIndexPaths {
+                if indexPath.row < messages.count {
+                    let message = messages[indexPath.row]
+                    if message.sender?.uid == myUid && message.id == latestOutgoingMessageId {
+                        // This is the latest outgoing message - reload to update seen indicator
+                        tableView.reloadRows(at: [indexPath], with: .none)
+                    }
+                }
+            }
+        }
+    }
+    
+    private func updateLatestOutgoingMessageId() {
+        let myUid = CometChat.getLoggedInUser()?.uid
+        let outgoingMessages = messages.filter { $0.sender?.uid == myUid }
+        if let latestOutgoing = outgoingMessages.max(by: { $0.sentAt < $1.sentAt }) {
+            latestOutgoingMessageId = latestOutgoing.id
+            print("🔍 [SeenIndicator] Updated latest outgoing message ID: \(latestOutgoing.id)")
+        } else {
+            latestOutgoingMessageId = nil
+        }
+    }
+    
+    private func isLatestOutgoingMessage(message: BaseMessage) -> Bool {
+        let myUid = CometChat.getLoggedInUser()?.uid
+        guard message.sender?.uid == myUid else { return false }
+        
+        // Use cached value if available, otherwise compute
+        if let cachedId = latestOutgoingMessageId {
+            return message.id == cachedId
+        }
+        
+        // Fallback: compute on demand
+        updateLatestOutgoingMessageId()
+        return message.id == latestOutgoingMessageId
     }
     
     func onMessagesDelivered(receipt: MessageReceipt) {
@@ -1781,6 +2043,10 @@ extension MainChatViewController {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.messages.append(message)
+                    // Update latest outgoing message cache
+                    if message.sender?.uid == CometChat.getLoggedInUser()?.uid {
+                        self.updateLatestOutgoingMessageId()
+                    }
                     self.tableView.reloadData()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         self.scrollToBottom()

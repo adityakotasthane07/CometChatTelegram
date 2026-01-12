@@ -2,7 +2,7 @@
 //  UsersListViewController.swift
 //  CometChatTelegram
 //
-//  Shows list of users from your CometChat app so you can start chats.
+//  Shows list of users from your Convo app so you can start chats.
 //
 
 import UIKit
@@ -48,7 +48,7 @@ class ChatsViewController: UIViewController, UITableViewDataSource, UITableViewD
         )
         navigationItem.rightBarButtonItem = newChatButton
         
-        // Logout button (left top) with CometChat primary color
+        // Logout button (left top) with Convo primary color
         let logoutButton = UIBarButtonItem(
             title: "Logout",
             style: .plain,

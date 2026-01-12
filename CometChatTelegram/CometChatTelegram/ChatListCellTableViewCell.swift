@@ -22,6 +22,20 @@ class ChatListCellTableViewCell: UITableViewCell {
         view.clipsToBounds = true
         return view
     }()
+    
+    private let avatarImageView: UIImageView = {
+        let imageView = UIImageView()
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        // Use scaleAspectFill for proper cropping (Instagram/Telegram style)
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.layer.cornerRadius = 24
+        imageView.isHidden = true
+        // Enable retina-safe rendering
+        imageView.layer.shouldRasterize = false // Let system handle scaling
+        imageView.layer.rasterizationScale = UIScreen.main.scale
+        return imageView
+    }()
 
     private let avatarLabel: UILabel = {
         let label = UILabel()
@@ -68,6 +82,7 @@ class ChatListCellTableViewCell: UITableViewCell {
         selectionStyle = .none
 
         contentView.addSubview(avatarView)
+        avatarView.addSubview(avatarImageView)
         avatarView.addSubview(avatarLabel)
         contentView.addSubview(nameLabel)
         contentView.addSubview(lastMessageLabel)
@@ -78,6 +93,12 @@ class ChatListCellTableViewCell: UITableViewCell {
             avatarView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             avatarView.widthAnchor.constraint(equalToConstant: 48),
             avatarView.heightAnchor.constraint(equalToConstant: 48),
+            
+            // Avatar image view (fills avatar view)
+            avatarImageView.topAnchor.constraint(equalTo: avatarView.topAnchor),
+            avatarImageView.leadingAnchor.constraint(equalTo: avatarView.leadingAnchor),
+            avatarImageView.trailingAnchor.constraint(equalTo: avatarView.trailingAnchor),
+            avatarImageView.bottomAnchor.constraint(equalTo: avatarView.bottomAnchor),
 
             avatarLabel.centerXAnchor.constraint(equalTo: avatarView.centerXAnchor),
             avatarLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
@@ -98,55 +119,70 @@ class ChatListCellTableViewCell: UITableViewCell {
     // MARK: - Configure Cell
 
     func configure(with conversation: Conversation) {
+        // Reset avatar state
+        avatarImageView.image = nil
+        avatarImageView.isHidden = true
+        avatarLabel.isHidden = false
+        avatarView.backgroundColor = .systemBlue
 
         // Name + avatar
         if let user = conversation.conversationWith as? User {
-
             nameLabel.text = user.name
             avatarLabel.text = String(user.name?.prefix(1) ?? "?").uppercased()
 
-            // Load user avatar
+            // Load user avatar - use whatever URL comes from server
             if let avatarUrl = user.avatar, !avatarUrl.isEmpty {
-                if avatarUrl.hasPrefix("http://") || avatarUrl.hasPrefix("https://") {
-                    // Remote URL
+                // Try to load as URL first
+                if let url = URL(string: avatarUrl) {
+                    loadAvatar(from: url)
+                } else if FileManager.default.fileExists(atPath: avatarUrl) {
+                    // Try as local file path
+                    if let image = UIImage(contentsOfFile: avatarUrl) {
+                        showAvatarImage(image)
+                    } else {
+                        showPlaceholderAvatar(color: .systemBlue)
+                    }
+                } else {
+                    // If URL creation fails, try to load anyway (server might provide valid URL)
                     if let url = URL(string: avatarUrl) {
                         loadAvatar(from: url)
                     } else {
-                        // Invalid URL, use placeholder
-                        avatarView.backgroundColor = .systemBlue
-                        avatarLabel.isHidden = false
+                        showPlaceholderAvatar(color: .systemBlue)
                     }
-                } else if FileManager.default.fileExists(atPath: avatarUrl) {
-                    // Local file path
-                    if let image = UIImage(contentsOfFile: avatarUrl) {
-                        let imageView = UIImageView(image: image)
-                        imageView.frame = avatarView.bounds
-                        imageView.contentMode = .scaleAspectFill
-                        imageView.layer.cornerRadius = 24
-                        imageView.clipsToBounds = true
-                        avatarView.subviews.forEach { $0.removeFromSuperview() }
-                        avatarView.addSubview(imageView)
-                        avatarLabel.isHidden = true
-                    } else {
-                        avatarView.backgroundColor = .systemBlue
-                        avatarLabel.isHidden = false
-                    }
-                } else {
-                    // Invalid path, use placeholder
-                    avatarView.backgroundColor = .systemBlue
-                    avatarLabel.isHidden = false
                 }
             } else {
                 // No avatar URL, use placeholder
-                avatarView.backgroundColor = .systemBlue
-                avatarLabel.isHidden = false
+                showPlaceholderAvatar(color: .systemBlue)
             }
 
         } else if let group = conversation.conversationWith as? Group {
-
             nameLabel.text = group.name
             avatarLabel.text = String(group.name?.prefix(1) ?? "?").uppercased()
-            avatarView.backgroundColor = .systemGreen
+            
+            // Load group avatar - use whatever URL comes from server
+            if let avatarUrl = group.icon, !avatarUrl.isEmpty {
+                // Try to load as URL first
+                if let url = URL(string: avatarUrl) {
+                    loadAvatar(from: url)
+                } else if FileManager.default.fileExists(atPath: avatarUrl) {
+                    // Try as local file path
+                    if let image = UIImage(contentsOfFile: avatarUrl) {
+                        showAvatarImage(image)
+                    } else {
+                        showPlaceholderAvatar(color: .systemGreen)
+                    }
+                } else {
+                    // If URL creation fails, try to load anyway (server might provide valid URL)
+                    if let url = URL(string: avatarUrl) {
+                        loadAvatar(from: url)
+                    } else {
+                        showPlaceholderAvatar(color: .systemGreen)
+                    }
+                }
+            } else {
+                // No avatar URL, use placeholder
+                showPlaceholderAvatar(color: .systemGreen)
+            }
         }
 
         // Last message - filter out deleted messages, ActionMessages, and handle all cases
@@ -279,33 +315,103 @@ class ChatListCellTableViewCell: UITableViewCell {
 
 
     // MARK: - Avatar Loader
+    
+    private func showAvatarImage(_ image: UIImage) {
+        // Ensure image is properly scaled for retina displays
+        // Use the image directly - UIImage handles retina scaling automatically
+        avatarImageView.image = image
+        avatarImageView.isHidden = false
+        avatarLabel.isHidden = true
+        avatarView.backgroundColor = .clear
+        
+        // Force layout update to ensure proper rendering
+        avatarImageView.setNeedsLayout()
+        avatarImageView.layoutIfNeeded()
+    }
+    
+    private func showPlaceholderAvatar(color: UIColor) {
+        avatarImageView.image = nil
+        avatarImageView.isHidden = true
+        avatarLabel.isHidden = false
+        avatarView.backgroundColor = color
+    }
 
     private func loadAvatar(from url: URL) {
-        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
-            guard let self = self,
-                  let data = data,
+        // Show placeholder while loading
+        avatarImageView.isHidden = true
+        avatarLabel.isHidden = false
+        
+        // Create request with proper cache policy for better performance
+        var request = URLRequest(url: url)
+        request.cachePolicy = .returnCacheDataElseLoad
+        request.timeoutInterval = 10.0
+        
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self = self else { return }
+            
+            guard let data = data,
                   error == nil,
                   let image = UIImage(data: data) else {
                 // On error, show placeholder
                 DispatchQueue.main.async {
-                    self?.avatarView.backgroundColor = .systemBlue
-                    self?.avatarLabel.isHidden = false
+                    // Determine placeholder color based on conversation type
+                    let color: UIColor = (self.avatarView.backgroundColor == .systemGreen) ? .systemGreen : .systemBlue
+                    self.showPlaceholderAvatar(color: color)
                 }
                 return
             }
             
+            // Ensure image is properly decoded on background thread for better performance
+            // This prevents UI blocking during image rendering
+            let decodedImage = self.decodeImage(image)
+            
             DispatchQueue.main.async {
-                let imageView = UIImageView(image: image)
-                imageView.frame = self.avatarView.bounds
-                imageView.contentMode = .scaleAspectFill
-                imageView.layer.cornerRadius = 24
-                imageView.clipsToBounds = true
-
-                self.avatarView.subviews.forEach { $0.removeFromSuperview() }
-                self.avatarView.addSubview(imageView)
-                self.avatarLabel.isHidden = true
+                self.showAvatarImage(decodedImage)
             }
         }.resume()
+    }
+    
+    /// Decode image on background thread to prevent UI blocking
+    /// This ensures smooth scrolling even with large images
+    private func decodeImage(_ image: UIImage) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        
+        // Create a bitmap context with proper color space for retina rendering
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let width = cgImage.width
+        let height = cgImage.height
+        
+        // Use 4 bytes per pixel (RGBA) for proper color rendering
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return image
+        }
+        
+        // Draw image into context to decode it
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        
+        // Create new image from decoded context
+        guard let decodedCGImage = context.makeImage() else {
+            return image
+        }
+        
+        return UIImage(cgImage: decodedCGImage, scale: image.scale, orientation: image.imageOrientation)
+    }
+    
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        // Reset avatar state
+        avatarImageView.image = nil
+        avatarImageView.isHidden = true
+        avatarLabel.isHidden = false
+        avatarView.backgroundColor = .systemBlue
     }
 }
 
